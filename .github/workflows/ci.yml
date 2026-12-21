@@ -1,0 +1,89 @@
+name: CI
+
+# Runs on every pull request into dev or main (see BRANCHING.md).
+# The integration-test and migration-check jobs are added with the database work.
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1
+
+jobs:
+  checks:
+    name: Lint, typecheck, unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # takes the pnpm version from package.json
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  secret-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the full git history
+        run: |
+          podman run --rm --user 0 -v "$PWD:/repo:Z" "$GITLEAKS_IMAGE" \
+            git /repo --redact --verbose --no-banner
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm audit --audit-level high
+
+  forbidden-terms:
+    name: Forbidden terms check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # The list lives in the repository variable BANNED_TERMS (Settings > Secrets and
+      # variables > Actions > Variables), as one case-insensitive pattern: a|b|c
+      - name: Search every tracked file
+        env:
+          BANNED_TERMS: ${{ vars.BANNED_TERMS }}
+        run: |
+          if [ -z "$BANNED_TERMS" ]; then
+            echo "::error::The repository variable BANNED_TERMS is not set."
+            exit 1
+          fi
+          if git grep -n -I -i -E -e "$BANNED_TERMS"; then
+            echo "::error::Forbidden terms found in the files listed above."
+            exit 1
+          fi
+          echo "No forbidden terms found."

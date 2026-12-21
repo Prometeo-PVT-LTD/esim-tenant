@@ -1,0 +1,52 @@
+name: Build dev images
+
+# Runs on every push to dev, which happens when a pull request is merged into it.
+# There is no deploy job: the platform starts tenants from versioned images itself.
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-dev
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and push ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          # One image runs both the API and the worker. The web image is added with apps/web.
+          - image: esim-tenant-api
+            containerfile: infra/api.Containerfile
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Work out the image name and tag
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.image }}" >> "$GITHUB_ENV"
+          echo "TAG=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+      - name: Build (Podman)
+        run: |
+          podman build \
+            -f "${{ matrix.containerfile }}" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t "$IMAGE:$TAG" \
+            -t "$IMAGE:dev" .
+      # Two tags: the short commit hash (fixed) and "dev" (always the latest dev build).
+      - name: Push to ghcr.io
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$REGISTRY_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          podman push "$IMAGE:$TAG"
+          podman push "$IMAGE:dev"
+          echo "Pushed $IMAGE:$TAG and $IMAGE:dev" >> "$GITHUB_STEP_SUMMARY"
