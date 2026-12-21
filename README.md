@@ -154,6 +154,29 @@ pnpm test
 pnpm format        # fixes the formatting
 ```
 
+## CI and images
+
+Every pull request into `dev` or `main` runs these checks (`.github/workflows/ci.yml`):
+
+| Check | What it does |
+|---|---|
+| Lint, typecheck, unit tests | `pnpm lint`, `pnpm typecheck` and `pnpm test` |
+| Secret scan (gitleaks) | Scans the whole git history for passwords, tokens and keys |
+| Dependency audit | Fails on any high or critical advisory in the dependencies |
+| Forbidden terms check | Fails if a tracked file contains a term from the `BANNED_TERMS` repository variable |
+
+The image is `ghcr.io/<owner>/esim-tenant-api`. One image runs both processes: the API by
+default, the worker with `node dist/main.worker.js`.
+
+| When | Image tags |
+|---|---|
+| A pull request is merged into `dev` | the short commit hash (for example `:586dfd9`) and `:dev` |
+| A version tag `vX.Y.Z` is pushed on `main` | `:vX.Y.Z`, plus a GitHub release |
+
+This repo never deploys anything. To roll out a release, the platform (`esim-platform`) starts
+each tenant from the versioned image, for example `esim-tenant-api:v0.2.0`, and runs its
+migrations. See `BRANCHING.md` for how branches, pull requests and release tags work.
+
 ## Rules
 
 - Never commit secrets. `.env` files are ignored by git; only `.env.example` is committed.
