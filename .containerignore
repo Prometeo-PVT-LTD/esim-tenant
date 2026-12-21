@@ -1,0 +1,14 @@
+# keep local files and secrets out of the images
+.git
+.github
+docs
+**/node_modules
+**/dist
+**/.next
+**/.turbo
+**/coverage
+**/*.tsbuildinfo
+**/.env*
+**/*.log
+**/.DS_Store
+**/src/generated

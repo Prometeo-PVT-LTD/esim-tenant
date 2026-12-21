@@ -1,0 +1,7 @@
+{
+  "extends": "@esim-tenant/config/typescript/nest.json",
+  "compilerOptions": {
+    "outDir": "dist"
+  },
+  "include": ["src", "test", "vitest.config.ts"]
+}

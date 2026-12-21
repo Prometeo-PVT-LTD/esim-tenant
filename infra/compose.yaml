@@ -1,0 +1,42 @@
+# Local development only. Run from the repo root:
+#   podman compose --env-file .env -f infra/compose.yaml up --build -d
+# The ports are open on this machine only.
+name: esim-tenant
+
+services:
+  postgres:
+    image: docker.io/library/postgres:18.7
+    environment:
+      POSTGRES_DB: ${TENANT_DB_NAME:?set it in .env}
+      POSTGRES_USER: ${TENANT_DB_USER:?set it in .env}
+      POSTGRES_PASSWORD: ${TENANT_DB_PASSWORD:?set it in .env}
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - tenant-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # The HTTP API. Not connected to the database yet.
+  api:
+    image: localhost/esim-tenant-api
+    build:
+      context: ..
+      dockerfile: infra/api.Containerfile
+    environment:
+      SWAGGER_ENABLED: "true"
+    ports:
+      - "127.0.0.1:5100:5100"
+
+  # The job worker: the same image as api, started with the worker command.
+  worker:
+    image: localhost/esim-tenant-api
+    command: ["node", "dist/main.worker.js"]
+    depends_on:
+      - api
+
+volumes:
+  tenant-db:
