@@ -1,7 +1,30 @@
 # Local development only. Run from the repo root:
 #   podman compose --env-file .env -f infra/compose.yaml up --build -d
 # The ports are open on this machine only.
+# Before the first run, create the secret files in .secrets/ (see the README).
 name: esim-tenant
+
+# Settings shared by api and worker. Plain values come from .env; each secret is a
+# file mounted under /run/secrets/, and its *_FILE variable holds that path.
+x-tenant-environment: &tenant-environment
+  TENANT_ID: ${TENANT_ID:?set it in .env}
+  APP_URL: ${APP_URL:?set it in .env}
+  SFTP_HOST: ${SFTP_HOST:?set it in .env}
+  SFTP_USER: ${SFTP_USER:?set it in .env}
+  DATABASE_URL_FILE: /run/secrets/database_url
+  YESIM_TOKEN_FILE: /run/secrets/yesim_token
+  SFTP_PASSWORD_FILE: /run/secrets/sftp_password
+  JWT_SIGNING_KEY_FILE: /run/secrets/jwt_signing_key
+  PLATFORM_PUBLIC_KEY_FILE: /run/secrets/platform_public_key
+  SERVICE_KEY_HASH_FILE: /run/secrets/service_key_hash
+
+x-tenant-secrets: &tenant-secrets
+  - database_url
+  - yesim_token
+  - sftp_password
+  - jwt_signing_key
+  - platform_public_key
+  - service_key_hash
 
 services:
   postgres:
@@ -27,7 +50,9 @@ services:
       context: ..
       dockerfile: infra/api.Containerfile
     environment:
+      <<: *tenant-environment
       SWAGGER_ENABLED: "true"
+    secrets: *tenant-secrets
     ports:
       - "127.0.0.1:5100:5100"
 
@@ -35,8 +60,26 @@ services:
   worker:
     image: localhost/esim-tenant-api
     command: ["node", "dist/main.worker.js"]
+    environment: *tenant-environment
+    secrets: *tenant-secrets
     depends_on:
       - api
+
+# Local secret files: one value per file, in .secrets/ in the repo root (never committed).
+# Locally SFTP uses a password; a tenant whose Yesim access uses a key gets SFTP_KEY_FILE instead.
+secrets:
+  database_url:
+    file: ../.secrets/database_url
+  yesim_token:
+    file: ../.secrets/yesim_token
+  sftp_password:
+    file: ../.secrets/sftp_password
+  jwt_signing_key:
+    file: ../.secrets/jwt_signing_key
+  platform_public_key:
+    file: ../.secrets/platform_public_key
+  service_key_hash:
+    file: ../.secrets/service_key_hash
 
 volumes:
   tenant-db:

@@ -28,9 +28,41 @@ Still to come: `apps/web` (the Next.js frontend) and the database schema.
 | API documentation (Swagger) | http://localhost:5100/docs |
 | Postgres | localhost:5434 |
 
+## Secrets
+
+The app reads each secret from a file, never from the code or the database. Locally the
+files live in `.secrets/` in the repo root. Git and the image build both ignore that folder.
+
+Create the folder and one file per secret. Each file holds only the value:
+
+| File | What to put in it |
+|---|---|
+| `database_url` | `postgresql://<TENANT_DB_USER>:<TENANT_DB_PASSWORD>@postgres:5432/<TENANT_DB_NAME>`. Note the host `postgres` and port `5432`: this is the address inside the containers, not the `DATABASE_URL` in `.env` |
+| `yesim_token` | The Yesim API token of the **test account** only. Never use a live token in development |
+| `sftp_password` | The Yesim SFTP password (for CDR files) |
+| `jwt_signing_key` | A long random value, for example from `openssl rand -hex 32` |
+| `platform_public_key` | The platform's public key. Any placeholder text until break-glass is built |
+| `service_key_hash` | The hash of this tenant's service key. Any placeholder text until the `/internal` endpoints are built |
+
+For example:
+
+```bash
+mkdir -p .secrets
+openssl rand -hex 32 > .secrets/jwt_signing_key
+printf '%s' 'placeholder' > .secrets/platform_public_key
+```
+
+A trailing newline in a file is ignored. Locally SFTP uses a password; when a tenant's
+Yesim access uses a key instead, the key goes in `SFTP_KEY_FILE` and the password is left out.
+
+If anything is missing, the API and the worker stop at startup with a list of the variable
+names to fix. Secret values are never printed.
+
 ## Run it without containers
 
-You need Node 22.23.5 and pnpm 12.26.0.
+You need Node 22.23.5 and pnpm 12.26.0, a filled-in `.env` (copy `.env.example`) and the
+files in `.secrets/` (see "Secrets" above). On your own machine the app reads the repo-root
+`.env` by itself.
 
 ```bash
 pnpm install
@@ -71,12 +103,18 @@ On macOS with the built-in Python that is `$HOME/Library/Python/3.9/bin`.
 Then, from the root of the repo:
 
 ```bash
-cp .env.example .env       # then set TENANT_DB_PASSWORD in .env
+cp .env.example .env       # then fill in your local values
+# create the files in .secrets/ (see "Secrets" above)
 podman compose --env-file .env -f infra/compose.yaml up --build -d
 ```
 
 This starts three containers: `postgres`, `api` and `worker`. The API and the worker use the
-same image; only the start command differs. They are not connected to the database yet.
+same image; only the start command differs. Each secret file is mounted into them under
+`/run/secrets/`. They are not connected to the database yet.
+
+If a file in `.secrets/` is missing, Podman stops with an error such as
+`statfs .../.secrets/service_key_hash: no such file or directory`. If the command then seems
+stuck, press Ctrl+C, create the file and run it again.
 
 Stop `pnpm dev` first, because both use port 5100.
 
@@ -84,6 +122,7 @@ Check that it works:
 
 ```bash
 podman ps                                  # postgres (healthy), api and worker running
+podman logs esim-tenant_api_1              # startup log, no secret values
 curl http://localhost:5100/health          # {"status":"ok"}
 podman logs esim-tenant_worker_1           # "Worker started. No jobs are registered yet."
 ```

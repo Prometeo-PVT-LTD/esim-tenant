@@ -13,6 +13,7 @@ next-env.d.ts
 # local settings and secrets: only the examples are committed
 .env*
 !.env.example
+.secrets/
 
 # logs and system files
 *.log

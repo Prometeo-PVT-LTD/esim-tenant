@@ -9,4 +9,14 @@ Shared building blocks every module uses:
 - queue (pg-boss in the tenant database)
 - common helpers
 
-Nothing is built here yet.
+Built so far:
+
+- `config/`: reads and checks the plain settings (TENANT_ID, APP_URL, SFTP_HOST,
+  SFTP_USER) at startup. Any module can inject the read-only result with the
+  `TENANT_CONFIG` token. On a local machine, `local-env.ts` also loads the repo-root `.env`.
+- `secrets/`: the `SecretStore` interface (`get(name)`) and `FileSecretStore`, which reads
+  each secret from the file named by its `*_FILE` variable (Podman secrets under
+  `/run/secrets`). Any module can inject it with the `SECRET_STORE` token. Values are never
+  logged, printed or put in error messages.
+- `startup.ts`: loads the settings and secrets once, before Nest starts, and stops the
+  process with one clear message if anything is wrong.
