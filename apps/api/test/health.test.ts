@@ -3,12 +3,17 @@ import { Test } from "@nestjs/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiModule } from "../src/api.module.js";
 import { setupSwagger } from "../src/swagger.js";
+import { loadTestSettings, TempSecretFolder } from "./test-settings.js";
 
 let app: INestApplication | undefined;
+let folder: TempSecretFolder | undefined;
 
 async function start(swaggerEnabled: string): Promise<string> {
   vi.stubEnv("SWAGGER_ENABLED", swaggerEnabled);
-  const module = await Test.createTestingModule({ imports: [ApiModule] }).compile();
+  folder = new TempSecretFolder();
+  const module = await Test.createTestingModule({
+    imports: [ApiModule.forRoot(loadTestSettings(folder))],
+  }).compile();
   app = module.createNestApplication({ logger: false });
   setupSwagger(app);
   await app.listen(0, "127.0.0.1");
@@ -18,6 +23,8 @@ async function start(swaggerEnabled: string): Promise<string> {
 afterEach(async () => {
   await app?.close();
   app = undefined;
+  folder?.remove();
+  folder = undefined;
   vi.unstubAllEnvs();
 });
 
