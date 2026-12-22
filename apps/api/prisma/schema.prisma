@@ -1,0 +1,1503 @@
+// Tenant database: one per tenant, the same schema for every tenant.
+// Source: ER Model, Part 2 (48 tables). The database itself is the tenant, so no table
+// has a tenant_id column; only tenant_settings holds the tenant's ID.
+//
+// Conventions:
+// - tables and columns are snake_case in the database, camelCase in code
+// - primary keys are UUID v7, made by Postgres itself (uuidv7())
+// - timestamps are timestamptz in UTC
+// - money is numeric(18,6) in EUR
+// - every [RLS] table has org_id (row-level security policies are added in P1-B04)
+// - columns marked "platform ref" are plain IDs from the platform database, never foreign keys
+// - enums only for our own value lists; values received from Yesim stay text
+//
+// Rules the schema language cannot express (extensions, check constraints and triggers)
+// are written by hand in the migration SQL. Prisma manages the public schema only; the
+// job queue keeps its own schema.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+  // needed for partial unique indexes (for example one open esim_assignment per eSIM)
+  previewFeatures     = ["partialIndexes"]
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ===========================================================================
+// D. Settings, org hierarchy and branding
+// ===========================================================================
+
+/// T1. Exactly one row (enforced in the migration SQL). Limits are a copy of the tenant's
+/// tenant_limit row in the platform database, refreshed whenever it changes.
+model TenantSettings {
+  /// platform ref: the tenant's ID in the platform database. Not a foreign key.
+  tenantId                String   @id @map("tenant_id") @db.Uuid
+  tenantName              String   @map("tenant_name")
+  planCode                String   @map("plan_code")
+  /// Copy of tenant_limit. Null = no limit (as on the platform).
+  maxSubResellers         Int?     @map("max_sub_resellers")
+  /// Copy of tenant_limit. Null = no limit.
+  maxEsims                Int?     @map("max_esims")
+  /// Copy of tenant_limit. Null = no limit.
+  maxUsers                Int?     @map("max_users")
+  /// Copy of tenant_limit. Null = no limit.
+  maxPackageTemplates     Int?     @map("max_package_templates")
+  customBranding          Boolean  @default(false) @map("custom_branding")
+  customDomain            Boolean  @default(false) @map("custom_domain")
+  apiAccess               Boolean  @default(false) @map("api_access")
+  defaultSafetyBufferEur  Decimal  @default(2.00) @map("default_safety_buffer_eur") @db.Decimal(18, 6)
+  /// Enigma admins are alerted when our Yesim balance drops below this. At 0, all packages stop.
+  yesimBalanceAlertEur    Decimal  @map("yesim_balance_alert_eur") @db.Decimal(18, 6)
+  /// Never null (NOT NULL is set in the migration SQL). Empty list = no emails.
+  yesimBalanceAlertEmails String[] @default([]) @map("yesim_balance_alert_emails")
+  limitsSyncedAt          DateTime @map("limits_synced_at") @db.Timestamptz(6)
+
+  @@map("tenant_settings")
+}
+
+/// reseller (exactly one: Enigma) → sub_reseller → agent. These names never change.
+enum OrgType {
+  reseller
+  sub_reseller
+  agent
+
+  @@map("org_type")
+}
+
+enum OrgStatus {
+  active
+  blocked
+  suspended
+
+  @@map("org_status")
+}
+
+/// T2. The org hierarchy. Parent rules (a sub_reseller's parent is the reseller, an agent's
+/// parent is a sub_reseller) are enforced by a trigger in the migration SQL. The limits on
+/// agents per sub_reseller and on sub_resellers are checked by the app.
+model Org {
+  id              String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// Null for the reseller only.
+  parentOrgId     String?   @map("parent_org_id") @db.Uuid
+  type            OrgType
+  name            String
+  /// Overrides tenant_settings.default_safety_buffer_eur for this org.
+  safetyBufferEur Decimal?  @map("safety_buffer_eur") @db.Decimal(18, 6)
+  status          OrgStatus
+  /// Null = system: the reseller org is created at setup, before any user exists.
+  createdById     String?   @map("created_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  parent                Org?                       @relation("OrgParent", fields: [parentOrgId], references: [id], onDelete: Restrict)
+  children              Org[]                      @relation("OrgParent")
+  createdBy             User?                      @relation("OrgCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  markupsGiven          OrgMarkup[]                @relation("OrgMarkupParent")
+  markupsReceived       OrgMarkup[]                @relation("OrgMarkupChild")
+  entitlements          OrgEntitlement[]
+  brandProfile          BrandProfile?
+  users                 User[]                     @relation("UserOrg")
+  roleTemplates         RoleTemplate[]
+  auditEvents           AuditEvent[]
+  yesimAccounts         YesimAccount[]
+  locationZones         LocationZone[]
+  packageTemplates      PackageTemplate[]
+  discountsReceived     Discount[]                 @relation("DiscountReceiver")
+  discountsGranted      Discount[]                 @relation("DiscountGiver")
+  accountRequestsMade   YesimAccountRequest[]      @relation("AccountRequestRequester")
+  accountRequestsTarget YesimAccountRequest[]      @relation("AccountRequestTarget")
+  accountRequestEvents  YesimAccountRequestEvent[]
+  esims                 Esim[]
+  esimAssignments       EsimAssignment[]
+  sales                 Sale[]
+  esimPackages          EsimPackage[]
+  usageEvents           UsageEvent[]
+  ledgerAccounts        LedgerAccount[]
+  ledgerEntries         LedgerEntry[]
+  topUpsReceived        TopUp[]                    @relation("TopUpReceiver")
+  topUpsGiven           TopUp[]                    @relation("TopUpGiver")
+  creditAlertRules      CreditAlertRule[]
+
+  @@unique([type], map: "org_one_reseller_key", where: raw("(type = 'reseller'::org_type)"))
+  @@index([parentOrgId])
+  @@index([createdById])
+  @@map("org")
+}
+
+/// T3. The markup a parent sets for its child. History: a change closes the current row
+/// (valid_to) and adds a new one. At most one current row per child.
+model OrgMarkup {
+  id            String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  parentOrgId   String    @map("parent_org_id") @db.Uuid
+  childOrgId    String    @map("child_org_id") @db.Uuid
+  markupPercent Decimal   @map("markup_percent") @db.Decimal(7, 4)
+  validFrom     DateTime  @map("valid_from") @db.Timestamptz(6)
+  /// Null = the current markup.
+  validTo       DateTime? @map("valid_to") @db.Timestamptz(6)
+  createdById   String    @map("created_by") @db.Uuid
+
+  parentOrg Org  @relation("OrgMarkupParent", fields: [parentOrgId], references: [id], onDelete: Restrict)
+  childOrg  Org  @relation("OrgMarkupChild", fields: [childOrgId], references: [id], onDelete: Restrict)
+  createdBy User @relation("OrgMarkupCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([childOrgId], map: "org_markup_one_current_key", where: raw("(valid_to IS NULL)"))
+  @@index([parentOrgId])
+  @@index([childOrgId])
+  @@index([createdById])
+  @@map("org_markup")
+}
+
+/// T4. What a parent allows a child org to do.
+model OrgEntitlement {
+  orgId          String @map("org_id") @db.Uuid
+  permissionCode String @map("permission_code")
+  grantedById    String @map("granted_by") @db.Uuid
+
+  org        Org        @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  permission Permission @relation(fields: [permissionCode], references: [code], onDelete: Restrict)
+  grantedBy  User       @relation("OrgEntitlementGrantedBy", fields: [grantedById], references: [id], onDelete: Restrict)
+
+  @@id([orgId, permissionCode])
+  @@index([permissionCode])
+  @@index([grantedById])
+  @@map("org_entitlement")
+}
+
+/// T44. [RLS] How the portal looks. v1: one row, for the reseller org only (checked by the
+/// app; sub-reseller rows are V2). Editing needs tenant_settings.custom_branding = true.
+/// Empty logo, colour and support fields mean "use the default look".
+model BrandProfile {
+  /// [RLS] org_id is also the primary key, so it is already indexed.
+  orgId               String   @id @map("org_id") @db.Uuid
+  /// Filled from the tenant's name at setup.
+  displayName         String   @map("display_name")
+  /// File location in the tenant's own file storage; the file itself is not in the database.
+  logoPath            String?  @map("logo_path")
+  logoDarkPath        String?  @map("logo_dark_path")
+  faviconPath         String?  @map("favicon_path")
+  /// For example #0080FF.
+  primaryColour       String?  @map("primary_colour")
+  accentColour        String?  @map("accent_colour")
+  loginBackgroundPath String?  @map("login_background_path")
+  supportEmail        String?  @map("support_email")
+  supportPhone        String?  @map("support_phone")
+  /// Filled from the tenant's name at setup.
+  emailSenderName     String   @map("email_sender_name")
+  /// Used only after domain verification (V2). Until then the platform's sender address is
+  /// used with the tenant's sender name.
+  emailSenderAddress  String?  @map("email_sender_address")
+  /// Null = system: the default brand is created at setup, before any user exists.
+  updatedById         String?  @map("updated_by") @db.Uuid
+  updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  org       Org   @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  updatedBy User? @relation("BrandProfileUpdatedBy", fields: [updatedById], references: [id], onDelete: Restrict)
+
+  @@index([updatedById])
+  @@map("brand_profile")
+}
+
+// ===========================================================================
+// E. Users and access
+// ===========================================================================
+
+/// The same four values as platform_user (ER model, "Status values").
+enum UserStatus {
+  invited
+  active
+  locked
+  disabled
+
+  @@map("user_status")
+}
+
+/// T5. [RLS] Users are never deleted, only disabled, so their name stays on their history.
+/// The table is called "user", a reserved word in SQL, so it is always quoted.
+model User {
+  id               String     @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  orgId            String     @map("org_id") @db.Uuid
+  /// Unique regardless of case. Only admins can change it.
+  username         String     @unique @db.Citext
+  /// Unique regardless of case.
+  email            String     @unique @db.Citext
+  /// Null until the invited user sets a password.
+  passwordHash     String?    @map("password_hash")
+  /// Encrypted. Null until 2FA is set up.
+  totpSecretEnc    String?    @map("totp_secret_enc")
+  isOrgAdmin       Boolean    @default(false) @map("is_org_admin")
+  status           UserStatus @default(invited)
+  /// Resets on a successful login.
+  failedLoginCount Int        @default(0) @map("failed_login_count")
+  lockedUntil      DateTime?  @map("locked_until") @db.Timestamptz(6)
+  /// Null = system: the first admin is invited by the platform at setup.
+  createdById      String?    @map("created_by") @db.Uuid
+  /// Null until the first login.
+  lastLoginAt      DateTime?  @map("last_login_at") @db.Timestamptz(6)
+
+  org       Org    @relation("UserOrg", fields: [orgId], references: [id], onDelete: Restrict)
+  createdBy User?  @relation("UserCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  created   User[] @relation("UserCreatedBy")
+
+  passkeys                  Passkey[]
+  refreshTokens             RefreshToken[]
+  roles                     UserRole[]                 @relation("UserRoleUser")
+  permissionOverrides       UserPermissionOverride[]   @relation("OverrideUser")
+  auditEvents               AuditEvent[]
+  orgsCreated               Org[]                      @relation("OrgCreatedBy")
+  markupsCreated            OrgMarkup[]                @relation("OrgMarkupCreatedBy")
+  entitlementsGranted       OrgEntitlement[]           @relation("OrgEntitlementGrantedBy")
+  brandProfilesUpdated      BrandProfile[]             @relation("BrandProfileUpdatedBy")
+  rolesGranted              UserRole[]                 @relation("UserRoleGrantedBy")
+  overridesGranted          UserPermissionOverride[]   @relation("OverrideGrantedBy")
+  watermarkSettings         PdfWatermarkSetting[]
+  accountsAssigned          YesimAccount[]             @relation("YesimAccountAssignedBy")
+  accountsArchived          YesimAccount[]             @relation("YesimAccountArchivedBy")
+  locationZonesCreated      LocationZone[]
+  packageTemplatesCreated   PackageTemplate[]
+  discountsCreated          Discount[]
+  accountRequestsMade       YesimAccountRequest[]
+  accountRequestEvents      YesimAccountRequestEvent[]
+  esimAssignmentsMade       EsimAssignment[]
+  sales                     Sale[]
+  ledgerTransactionsCreated LedgerTransaction[]
+  topUpsCreated             TopUp[]
+  yesimTopUpsEntered        YesimTopUp[]
+
+  @@index([orgId])
+  @@index([createdById])
+  @@map("user")
+}
+
+/// T6. WebAuthn passkeys.
+model Passkey {
+  id           String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  /// base64url, as returned by WebAuthn libraries (same as on the platform).
+  credentialId String   @unique @map("credential_id")
+  publicKey    Bytes    @map("public_key")
+  /// WebAuthn counters are unsigned 32-bit, so bigint (same as on the platform).
+  /// Bigint: the WebAuthn counter is unsigned 32-bit (up to 4,294,967,295), above integer\'s range.
+  signCount    BigInt   @default(0) @map("sign_count")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId])
+  @@map("passkey")
+}
+
+/// T7. Stored hashed, never the token itself.
+model RefreshToken {
+  id        String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  /// Null while the token is still valid.
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId])
+  @@index([tokenHash])
+  @@map("refresh_token")
+}
+
+enum PermissionDataClass {
+  operational
+  pii
+  commercial
+  admin
+
+  @@map("permission_data_class")
+}
+
+/// T8. Reference data: the permission codes, filled in by the platform's bootstrap call.
+model Permission {
+  /// e.g. esim.view, pinpuk.reveal, wallet.topup
+  code        String              @id
+  description String
+  dataClass   PermissionDataClass @map("data_class")
+
+  entitlements    OrgEntitlement[]
+  rolePermissions RolePermission[]
+  overrides       UserPermissionOverride[]
+
+  @@map("permission")
+}
+
+/// T9. [RLS] A named set of permissions an org defines, e.g. Finance, Support.
+model RoleTemplate {
+  id    String @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  orgId String @map("org_id") @db.Uuid
+  name  String
+
+  org         Org              @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  permissions RolePermission[]
+  users       UserRole[]
+
+  @@index([orgId])
+  @@map("role_template")
+}
+
+/// T10.
+model RolePermission {
+  roleTemplateId String @map("role_template_id") @db.Uuid
+  permissionCode String @map("permission_code")
+
+  roleTemplate RoleTemplate @relation(fields: [roleTemplateId], references: [id], onDelete: Restrict)
+  permission   Permission   @relation(fields: [permissionCode], references: [code], onDelete: Restrict)
+
+  @@id([roleTemplateId, permissionCode])
+  @@index([permissionCode])
+  @@map("role_permission")
+}
+
+/// T11.
+model UserRole {
+  userId         String @map("user_id") @db.Uuid
+  roleTemplateId String @map("role_template_id") @db.Uuid
+  grantedById    String @map("granted_by") @db.Uuid
+
+  user         User         @relation("UserRoleUser", fields: [userId], references: [id], onDelete: Restrict)
+  roleTemplate RoleTemplate @relation(fields: [roleTemplateId], references: [id], onDelete: Restrict)
+  grantedBy    User         @relation("UserRoleGrantedBy", fields: [grantedById], references: [id], onDelete: Restrict)
+
+  @@id([userId, roleTemplateId])
+  @@index([roleTemplateId])
+  @@index([grantedById])
+  @@map("user_role")
+}
+
+/// T12. Per-user toggles. Effective rights = (roles ± toggles) ∩ the granter's own rights
+/// ∩ the org's entitlements ∩ the tenant's features, computed on every request.
+model UserPermissionOverride {
+  userId         String  @map("user_id") @db.Uuid
+  permissionCode String  @map("permission_code")
+  allowed        Boolean
+  grantedById    String  @map("granted_by") @db.Uuid
+
+  user       User       @relation("OverrideUser", fields: [userId], references: [id], onDelete: Restrict)
+  permission Permission @relation(fields: [permissionCode], references: [code], onDelete: Restrict)
+  grantedBy  User       @relation("OverrideGrantedBy", fields: [grantedById], references: [id], onDelete: Restrict)
+
+  @@id([userId, permissionCode])
+  @@index([permissionCode])
+  @@index([grantedById])
+  @@map("user_permission_override")
+}
+
+enum AuditDecision {
+  allow
+  deny
+
+  @@map("audit_decision")
+}
+
+/// T13. [RLS] Append-only (UPDATE, DELETE and TRUNCATE are blocked by a trigger) and
+/// hash-chained: each row stores the previous row's hash and its own. The audit task
+/// (P1-B05) fills in the hashes; a daily job verifies the chain.
+model AuditEvent {
+  id                  String        @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  orgId               String        @map("org_id") @db.Uuid
+  /// Null for actions by the system or by platform staff.
+  actorUserId         String?       @map("actor_user_id") @db.Uuid
+  /// platform ref: the platform staff member, for break-glass actions. Not a foreign key.
+  platformUserId      String?       @map("platform_user_id") @db.Uuid
+  /// platform ref: the break-glass session. Not a foreign key.
+  breakGlassSessionId String?       @map("break_glass_session_id") @db.Uuid
+  action              String
+  resourceType        String        @map("resource_type")
+  /// Text, because some resources are keyed by a code rather than a UUID.
+  resourceId          String        @map("resource_id")
+  decision            AuditDecision
+  /// Null when no reason is given.
+  reason              String?
+  /// Null for actions not tied to an HTTP request (jobs).
+  requestId           String?       @map("request_id")
+  /// Null for the first row of the chain.
+  prevHash            String?       @map("prev_hash")
+  hash                String
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  org   Org   @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([orgId])
+  @@index([actorUserId])
+  @@index([createdAt])
+  @@map("audit_event")
+}
+
+/// T14. Whether a document type gets a watermark. Default settings are written at setup.
+model PdfWatermarkSetting {
+  /// Our own document names; the list is not fixed yet, so text.
+  documentType String  @id @map("document_type")
+  enabled      Boolean @default(true)
+  /// Null = system: the defaults are written at setup, before any user exists.
+  updatedById  String? @map("updated_by") @db.Uuid
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: Restrict)
+
+  @@index([updatedById])
+  @@map("pdf_watermark_setting")
+}
+
+// ===========================================================================
+// F. Networks, prices, zones and templates
+// ===========================================================================
+
+enum YesimAccountStatus {
+  unassigned
+  active
+  archived
+
+  @@map("yesim_account_status")
+}
+
+/// T15. [RLS] An eSIM group (account) in Yesim. Kept up to date by the account sync.
+/// The account only groups stock; usage is charged to the eSIM's owner (esim_assignment).
+/// Rules: only active accounts hold eSIMs or are a sale pool; archived instead of deleted,
+/// and only when empty. "unassigned" exactly when org_id is null (check in the migration SQL).
+model YesimAccount {
+  id                  String             @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// The seller the account belongs to. Null while unassigned.
+  orgId               String?            @map("org_id") @db.Uuid
+  /// Yesim's account ID, as received.
+  yesimAccountId      String             @unique @map("yesim_account_id")
+  /// The name in Yesim: a code such as ACC-7F3A, never a seller's name.
+  yesimName           String             @map("yesim_name")
+  /// Our display name, seen only in the platform. Taken from the request; null for accounts
+  /// the sync found without a request (for example existing ones) until someone names them.
+  name                String?
+  /// As received from Yesim (package_only, package_balance). Must be package_only; anything
+  /// else is flagged by the sync.
+  accountType         String             @map("account_type")
+  status              YesimAccountStatus @default(unassigned)
+  assignedById        String?            @map("assigned_by") @db.Uuid
+  assignedAt          DateTime?          @map("assigned_at") @db.Timestamptz(6)
+  archivedById        String?            @map("archived_by") @db.Uuid
+  archivedAt          DateTime?          @map("archived_at") @db.Timestamptz(6)
+  lastSyncedAt        DateTime           @map("last_synced_at") @db.Timestamptz(6)
+  /// Alert when free eSIMs drop below this. Null = no alert.
+  lowStockThreshold   Int?               @map("low_stock_threshold")
+  /// Never null (NOT NULL is set in the migration SQL). Empty list = no emails.
+  lowStockAlertEmails String[]           @default([]) @map("low_stock_alert_emails")
+
+  org              Org?                  @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  assignedBy       User?                 @relation("YesimAccountAssignedBy", fields: [assignedById], references: [id], onDelete: Restrict)
+  archivedBy       User?                 @relation("YesimAccountArchivedBy", fields: [archivedById], references: [id], onDelete: Restrict)
+  requestsAddingTo YesimAccountRequest[] @relation("AccountRequestExisting")
+  requestsCreated  YesimAccountRequest[] @relation("AccountRequestCreated")
+  esims            Esim[]
+
+  @@index([orgId])
+  @@index([assignedById])
+  @@index([archivedById])
+  @@map("yesim_account")
+}
+
+/// T16. Reference data: mobile networks. Filled in by the platform's bootstrap call.
+model Network {
+  id           String @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// Text: codes can have leading zeros.
+  tadig        String @unique
+  operatorName String @map("operator_name")
+  country      String
+  /// Text: codes can have leading zeros. cdr_record.mcc/mnc are matched against this.
+  mccMnc       String @map("mcc_mnc")
+
+  tariffRates TariffRate[]
+  yesimZones  YesimZoneNetwork[]
+  cdrRecords  CdrRecord[]
+  usageEvents UsageEvent[]
+
+  @@map("network")
+}
+
+enum TariffSource {
+  api
+  excel
+
+  @@map("tariff_source")
+}
+
+/// T17. Yesim's price per network. History: valid_from / valid_to. Matched by network and
+/// sponsor. A network with no current rate is blocked. 1 MB = 1,048,576 bytes.
+model TariffRate {
+  id            String       @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  networkId     String       @map("network_id") @db.Uuid
+  /// Yesim's sponsor ID, as received. Null for a general rate.
+  sponsorId     String?      @map("sponsor_id")
+  eurPerMb      Decimal      @map("eur_per_mb") @db.Decimal(18, 8)
+  /// The effective date from Yesim.
+  validFrom     DateTime     @map("valid_from") @db.Timestamptz(6)
+  /// Null = the current rate.
+  validTo       DateTime?    @map("valid_to") @db.Timestamptz(6)
+  /// api (getCustomerTariff) or excel (fallback).
+  source        TariffSource
+  /// Yesim's tariff ID, as received.
+  yesimTariffId String?      @map("yesim_tariff_id")
+  syncedAt      DateTime     @map("synced_at") @db.Timestamptz(6)
+
+  network Network @relation(fields: [networkId], references: [id], onDelete: Restrict)
+
+  @@index([networkId, sponsorId])
+  @@map("tariff_rate")
+}
+
+/// Shared by yesim_zone and yesim_template. Retired objects are kept, never deleted.
+enum YesimObjectStatus {
+  active
+  retired
+
+  @@map("yesim_object_status")
+}
+
+/// T18. The shared zone object in Yesim. Never edited: only status may change (trigger in
+/// the migration SQL); a different network set creates a new row.
+model YesimZone {
+  id             String            @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// Yesim's zone ID, as received (not our id).
+  yesimZoneId    String            @unique @map("yesim_zone_id")
+  /// The name in Yesim, never a seller's name.
+  codeName       String            @map("code_name")
+  /// The same network set reuses this row.
+  networkSetHash String            @unique @map("network_set_hash")
+  /// Only this column may change (trigger in the migration SQL).
+  status         YesimObjectStatus @default(active)
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  networks       YesimZoneNetwork[]
+  locationZones  LocationZone[]
+  yesimTemplates YesimTemplate[]
+
+  @@map("yesim_zone")
+}
+
+/// T19. The networks in a Yesim zone.
+model YesimZoneNetwork {
+  /// → yesim_zone.id (our id).
+  yesimZoneId String @map("yesim_zone_id") @db.Uuid
+  networkId   String @map("network_id") @db.Uuid
+
+  yesimZone YesimZone @relation(fields: [yesimZoneId], references: [id], onDelete: Restrict)
+  network   Network   @relation(fields: [networkId], references: [id], onDelete: Restrict)
+
+  @@id([yesimZoneId, networkId])
+  @@index([networkId])
+  @@map("yesim_zone_network")
+}
+
+/// Shared by location_zone and package_template.
+enum CatalogueItemStatus {
+  active
+  hidden
+
+  @@map("catalogue_item_status")
+}
+
+/// T20. [RLS] A seller's own named zone ("location zone" in the UI). Editing the networks
+/// creates a new yesim_zone and a new location_zone row; the old one is hidden.
+model LocationZone {
+  id          String              @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// The owner.
+  orgId       String              @map("org_id") @db.Uuid
+  name        String
+  /// → yesim_zone.id (our id).
+  yesimZoneId String              @map("yesim_zone_id") @db.Uuid
+  status      CatalogueItemStatus @default(active)
+  createdById String              @map("created_by") @db.Uuid
+  createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  org              Org               @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  yesimZone        YesimZone         @relation(fields: [yesimZoneId], references: [id], onDelete: Restrict)
+  createdBy        User              @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  packageTemplates PackageTemplate[]
+
+  @@index([orgId])
+  @@index([yesimZoneId])
+  @@index([createdById])
+  @@map("location_zone")
+}
+
+/// T21. The shared package template in Yesim. Never edited: only status may change
+/// (trigger in the migration SQL); a different spec creates a new row.
+model YesimTemplate {
+  id              String            @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// Yesim's template ID, as received (not our id).
+  yesimTemplateId String            @unique @map("yesim_template_id")
+  /// e.g. P-7F3A-10G-30D
+  codeName        String            @map("code_name")
+  /// zone + bytes + days + throttling + hotspot + recurring. The same spec reuses this row.
+  fingerprint     String            @unique
+  /// → yesim_zone.id (our id).
+  yesimZoneId     String            @map("yesim_zone_id") @db.Uuid
+  dataBytes       BigInt            @map("data_bytes")
+  periodDays      Int               @map("period_days")
+  /// Text until its form is decided.
+  throttling      String
+  hotspot         Boolean
+  recurring       Boolean
+  /// Only this column may change (trigger in the migration SQL).
+  status          YesimObjectStatus @default(active)
+
+  yesimZone        YesimZone         @relation(fields: [yesimZoneId], references: [id], onDelete: Restrict)
+  packageTemplates PackageTemplate[]
+  esimPackages     EsimPackage[]
+
+  @@index([yesimZoneId])
+  @@map("yesim_template")
+}
+
+/// T22. [RLS] A seller's own plan ("package template" in the UI). Its technical spec comes
+/// from its yesim_template. Rule (checked by the app): location_zone.yesim_zone_id must
+/// equal yesim_template.yesim_zone_id.
+model PackageTemplate {
+  id              String              @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// The owner.
+  orgId           String              @map("org_id") @db.Uuid
+  name            String
+  locationZoneId  String              @map("location_zone_id") @db.Uuid
+  /// → yesim_template.id (our id).
+  yesimTemplateId String              @map("yesim_template_id") @db.Uuid
+  status          CatalogueItemStatus @default(active)
+  createdById     String              @map("created_by") @db.Uuid
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  org           Org           @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  locationZone  LocationZone  @relation(fields: [locationZoneId], references: [id], onDelete: Restrict)
+  yesimTemplate YesimTemplate @relation(fields: [yesimTemplateId], references: [id], onDelete: Restrict)
+  createdBy     User          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  sales         Sale[]
+
+  @@index([orgId])
+  @@index([locationZoneId])
+  @@index([yesimTemplateId])
+  @@index([createdById])
+  @@map("package_template")
+}
+
+/// T23. [RLS] A parent's discount for a child, on top of the markup. The exact rules are
+/// still to be confirmed with the BA.
+model Discount {
+  id             String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// The org that receives the discount.
+  orgId          String    @map("org_id") @db.Uuid
+  /// The parent that gives it.
+  grantedByOrgId String    @map("granted_by_org_id") @db.Uuid
+  percent        Decimal   @db.Decimal(7, 4)
+  reason         String
+  validFrom      DateTime  @map("valid_from") @db.Timestamptz(6)
+  /// Null = no end date.
+  validTo        DateTime? @map("valid_to") @db.Timestamptz(6)
+  createdById    String    @map("created_by") @db.Uuid
+
+  org          Org  @relation("DiscountReceiver", fields: [orgId], references: [id], onDelete: Restrict)
+  grantedByOrg Org  @relation("DiscountGiver", fields: [grantedByOrgId], references: [id], onDelete: Restrict)
+  createdBy    User @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([orgId])
+  @@index([grantedByOrgId])
+  @@index([createdById])
+  @@map("discount")
+}
+
+enum YesimAccountRequestKind {
+  new_account
+  add_to_existing
+
+  @@map("yesim_account_request_kind")
+}
+
+enum YesimAccountRequestStatus {
+  waiting_sub_reseller
+  waiting_reseller
+  in_progress
+  completed
+  rejected
+  cancelled
+  failed
+
+  @@map("yesim_account_request_status")
+}
+
+/// T48. [RLS] A request to group a range of eSIMs into a Yesim account. Manual until Yesim
+/// provides an account API; statuses and screens stay the same afterwards.
+/// The first status depends on the requester (agent: waiting_sub_reseller; sub-reseller:
+/// waiting_reseller; reseller: in_progress), so there is no default.
+/// Rule (check in the migration SQL): add_to_existing needs existing_yesim_account_id.
+model YesimAccountRequest {
+  id                     String                    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// The requesting org. Row-level security: the requester, its parent sub-reseller and
+  /// the reseller see it.
+  orgId                  String                    @map("org_id") @db.Uuid
+  /// The org the account will belong to: the requester or an org below it.
+  targetOrgId            String                    @map("target_org_id") @db.Uuid
+  kind                   YesimAccountRequestKind
+  /// Required for add_to_existing; must belong to the target org (checked by the app).
+  existingYesimAccountId String?                   @map("existing_yesim_account_id") @db.Uuid
+  /// The display name requested, e.g. "Germany customers". Required for new_account, empty
+  /// for add_to_existing (check in the migration SQL).
+  accountName            String?                   @map("account_name")
+  /// First ICCID of the range. Open decision (Development Reference section 15): Yesim's
+  /// range move uses IMSI ranges until Yesim confirms; the app looks up the IMSIs from esim.
+  iccidFrom              String                    @map("iccid_from")
+  /// Last ICCID of the range. See the open IMSI decision on iccid_from.
+  iccidTo                String                    @map("iccid_to")
+  /// Number of eSIMs in the range, checked at submission.
+  esimCount              Int                       @map("esim_count")
+  note                   String?
+  status                 YesimAccountRequestStatus
+  /// The account linked when completing.
+  createdYesimAccountId  String?                   @map("created_yesim_account_id") @db.Uuid
+  rejectedReason         String?                   @map("rejected_reason")
+  /// e.g. Yesim's error from the eSIM move.
+  failureError           String?                   @map("failure_error")
+  requestedById          String                    @map("requested_by") @db.Uuid
+  createdAt              DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  completedAt            DateTime?                 @map("completed_at") @db.Timestamptz(6)
+
+  org                  Org                        @relation("AccountRequestRequester", fields: [orgId], references: [id], onDelete: Restrict)
+  targetOrg            Org                        @relation("AccountRequestTarget", fields: [targetOrgId], references: [id], onDelete: Restrict)
+  existingYesimAccount YesimAccount?              @relation("AccountRequestExisting", fields: [existingYesimAccountId], references: [id], onDelete: Restrict)
+  createdYesimAccount  YesimAccount?              @relation("AccountRequestCreated", fields: [createdYesimAccountId], references: [id], onDelete: Restrict)
+  requestedBy          User                       @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+  events               YesimAccountRequestEvent[]
+
+  @@index([orgId])
+  @@index([targetOrgId])
+  @@index([existingYesimAccountId])
+  @@index([createdYesimAccountId])
+  @@index([requestedById])
+  @@index([status])
+  @@map("yesim_account_request")
+}
+
+enum YesimAccountRequestAction {
+  submitted
+  approved
+  rejected
+  cancelled
+  started
+  completed
+  failed
+  retried
+
+  @@map("yesim_account_request_action")
+}
+
+/// T49. History of a request. Append-only (trigger in the migration SQL).
+model YesimAccountRequestEvent {
+  id         String                     @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  requestId  String                     @map("request_id") @db.Uuid
+  action     YesimAccountRequestAction
+  /// Null for the submitted event (there is no status before it).
+  fromStatus YesimAccountRequestStatus? @map("from_status")
+  toStatus   YesimAccountRequestStatus  @map("to_status")
+  /// Null = system.
+  byUserId   String?                    @map("by_user_id") @db.Uuid
+  byOrgId    String                     @map("by_org_id") @db.Uuid
+  /// e.g. the reason for a reject.
+  comment    String?
+  createdAt  DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  request YesimAccountRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  byUser  User?               @relation(fields: [byUserId], references: [id], onDelete: Restrict)
+  byOrg   Org                 @relation(fields: [byOrgId], references: [id], onDelete: Restrict)
+
+  @@index([requestId])
+  @@index([byUserId])
+  @@index([byOrgId])
+  @@map("yesim_account_request_event")
+}
+
+// ===========================================================================
+// G. eSIMs, sales and packages
+// ===========================================================================
+
+enum EsimStatus {
+  free
+  active
+  inactive
+  suspended
+  disconnected
+  end_of_life
+
+  @@map("esim_status")
+}
+
+/// T24. [RLS] One eSIM. PIN and PUK are encrypted by the app; every reveal is audited.
+model Esim {
+  id                String     @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// The current owner, kept in step with esim_assignment.
+  orgId             String     @map("org_id") @db.Uuid
+  /// → yesim_account.id (our id): the Yesim account the eSIM sits in.
+  yesimAccountId    String     @map("yesim_account_id") @db.Uuid
+  /// Yesim's subscriber ID, as received.
+  yesimSubscriberId String     @unique @map("yesim_subscriber_id")
+  /// Text: too long for a number, and leading zeros matter.
+  iccid             String     @unique
+  /// Text: leading zeros matter. Used for CDR matching and range moves.
+  imsi              String
+  /// Yesim's eSIM ID, as received.
+  yesimEsimId       String     @map("yesim_esim_id")
+  /// Yesim's sponsor, as received.
+  sponsor           String
+  status            EsimStatus
+  /// Encrypted. Null until the SIM info is read from Yesim.
+  pinEnc            String?    @map("pin_enc")
+  /// Encrypted. Null until the SIM info is read from Yesim.
+  pukEnc            String?    @map("puk_enc")
+  /// The last ES2+ status, stored exactly as received (unknown values are accepted).
+  /// Null until the first ES2+ webhook.
+  installStatusRaw  String?    @map("install_status_raw")
+  installStatusAt   DateTime?  @map("install_status_at") @db.Timestamptz(6)
+  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  org          Org              @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  yesimAccount YesimAccount     @relation(fields: [yesimAccountId], references: [id], onDelete: Restrict)
+  assignments  EsimAssignment[]
+  tags         EsimTag[]
+  sales        Sale[]
+  packages     EsimPackage[]
+  cdrRecords   CdrRecord[]
+  usageEvents  UsageEvent[]
+
+  @@index([orgId])
+  @@index([yesimAccountId])
+  @@index([imsi])
+  @@map("esim")
+}
+
+enum EsimAssignmentReason {
+  sale
+  move
+  return
+  /// Ownership set by the eSIM import. Imported eSIMs/packages; to confirm with Ameen.
+  import
+
+  @@map("esim_assignment_reason")
+}
+
+/// T25. [RLS] Ownership history. Usage is charged to the owner at the time of use.
+/// Protected: only valid_to may be filled, once (trigger in the migration SQL).
+model EsimAssignment {
+  id           String               @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  esimId       String               @map("esim_id") @db.Uuid
+  orgId        String               @map("org_id") @db.Uuid
+  validFrom    DateTime             @map("valid_from") @db.Timestamptz(6)
+  /// Null = the current owner.
+  validTo      DateTime?            @map("valid_to") @db.Timestamptz(6)
+  reason       EsimAssignmentReason
+  /// Null = system. Imported eSIMs/packages; to confirm with Ameen.
+  assignedById String?              @map("assigned_by") @db.Uuid
+
+  esim       Esim  @relation(fields: [esimId], references: [id], onDelete: Restrict)
+  org        Org   @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  assignedBy User? @relation(fields: [assignedById], references: [id], onDelete: Restrict)
+
+  /// One current owner per eSIM.
+  @@unique([esimId], map: "esim_assignment_one_current_key", where: raw("(valid_to IS NULL)"))
+  @@index([esimId])
+  @@index([orgId])
+  @@index([assignedById])
+  @@map("esim_assignment")
+}
+
+/// T26. eSIM tags. Reseller admins only (permissions, not row-level security).
+model Tag {
+  id     String @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  name   String @unique
+  colour String
+
+  esims EsimTag[]
+
+  @@map("tag")
+}
+
+/// T27.
+model EsimTag {
+  esimId String @map("esim_id") @db.Uuid
+  tagId  String @map("tag_id") @db.Uuid
+
+  esim Esim @relation(fields: [esimId], references: [id], onDelete: Restrict)
+  tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Restrict)
+
+  @@id([esimId, tagId])
+  @@index([tagId])
+  @@map("esim_tag")
+}
+
+enum SaleKind {
+  new_esim
+  top_up_package
+
+  @@map("sale_kind")
+}
+
+enum SaleStatus {
+  pending
+  done
+  failed
+
+  @@map("sale_status")
+}
+
+/// T28. [RLS] One sale. No money moves at sale time.
+/// Protected: only status (pending → done or failed) and esim_id (fill once) may change
+/// (trigger in the migration SQL).
+model Sale {
+  id                String     @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// The seller.
+  orgId             String     @map("org_id") @db.Uuid
+  userId            String     @map("user_id") @db.Uuid
+  packageTemplateId String     @map("package_template_id") @db.Uuid
+  /// Null until Yesim returns the eSIM for a new-eSIM sale.
+  esimId            String?    @map("esim_id") @db.Uuid
+  kind              SaleKind
+  idempotencyKey    String     @unique @map("idempotency_key")
+  status            SaleStatus @default(pending)
+  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  org             Org             @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  user            User            @relation(fields: [userId], references: [id], onDelete: Restrict)
+  packageTemplate PackageTemplate @relation(fields: [packageTemplateId], references: [id], onDelete: Restrict)
+  esim            Esim?           @relation(fields: [esimId], references: [id], onDelete: Restrict)
+  esimPackage     EsimPackage?
+
+  @@index([orgId])
+  @@index([userId])
+  @@index([packageTemplateId])
+  @@index([esimId])
+  @@map("sale")
+}
+
+enum EsimPackageStatus {
+  active
+  blocked
+  expired
+
+  @@map("esim_package_status")
+}
+
+/// T29. [RLS] One package on one eSIM in Yesim.
+model EsimPackage {
+  id                 String            @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// The seller who sold it.
+  orgId              String            @map("org_id") @db.Uuid
+  esimId             String            @map("esim_id") @db.Uuid
+  /// Null = imported (the package existed before go-live; its org_id is the account\'s org).
+  /// Unique when filled. Imported eSIMs/packages; to confirm with Ameen.
+  saleId             String?           @unique @map("sale_id") @db.Uuid
+  /// → yesim_template.id (our id).
+  yesimTemplateId    String            @map("yesim_template_id") @db.Uuid
+  /// Yesim's package ID, as received.
+  yesimSubsPackageId String            @unique @map("yesim_subs_package_id")
+  /// Null until first use (Yesim's default start).
+  activatedAt        DateTime?         @map("activated_at") @db.Timestamptz(6)
+  /// Null until the package is activated.
+  expiresAt          DateTime?         @map("expires_at") @db.Timestamptz(6)
+  status             EsimPackageStatus @default(active)
+  /// Open list, e.g. wallet_buffer. Null unless blocked.
+  blockedReason      String?           @map("blocked_reason")
+  /// If true, blocking also stops the recurring package in Yesim.
+  isRecurring        Boolean           @map("is_recurring")
+  lastPolledAt       DateTime?         @map("last_polled_at") @db.Timestamptz(6)
+
+  org               Org                @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  esim              Esim               @relation(fields: [esimId], references: [id], onDelete: Restrict)
+  sale              Sale?              @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  yesimTemplate     YesimTemplate      @relation(fields: [yesimTemplateId], references: [id], onDelete: Restrict)
+  usageSnapshots    UsageSnapshot[]
+  cdrRecordPackages CdrRecordPackage[]
+
+  @@index([orgId])
+  @@index([esimId])
+  @@index([yesimTemplateId])
+  @@map("esim_package")
+}
+
+enum OutboxStatus {
+  pending
+  sent
+  failed
+
+  @@map("outbox_status")
+}
+
+/// T30. Yesim calls waiting to be sent. Written in the same transaction as the record that
+/// needs them (e.g. the sale).
+model Outbox {
+  id            String       @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// Open list: affect_package, block_package, unblock_package, modify_status, move_esim_range…
+  type          String
+  payload       Json         @db.JsonB
+  /// The kind of record the call belongs to, e.g. sale.
+  relatedType   String       @map("related_type")
+  /// The id of that record.
+  relatedId     String       @map("related_id") @db.Uuid
+  status        OutboxStatus @default(pending)
+  attempts      Int          @default(0)
+  nextAttemptAt DateTime     @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  lastError     String?      @map("last_error")
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([status, nextAttemptAt])
+  @@index([relatedType, relatedId])
+  @@map("outbox")
+}
+
+// ===========================================================================
+// H. Usage
+// ===========================================================================
+
+/// T31. Counter poll result. Early warning only, never charged. Used for orgs close to
+/// their buffer.
+model UsageSnapshot {
+  id            String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  esimPackageId String   @map("esim_package_id") @db.Uuid
+  polledAt      DateTime @map("polled_at") @db.Timestamptz(6)
+  /// Running total (useddatabyte).
+  usedDataBytes BigInt   @map("used_data_bytes")
+  /// Running total (resellerCost).
+  resellerCost  Decimal  @map("reseller_cost") @db.Decimal(18, 6)
+
+  esimPackage EsimPackage @relation(fields: [esimPackageId], references: [id], onDelete: Restrict)
+
+  @@index([esimPackageId, polledAt])
+  @@map("usage_snapshot")
+}
+
+enum CdrFileStatus {
+  downloaded
+  parsed
+  failed
+
+  @@map("cdr_file_status")
+}
+
+/// T45. One raw rated CDR file (CSV) from Yesim's TAP server over SFTP. A file never changes
+/// after it is generated. Protected: only status, row_count and error may change; a failed
+/// file can be re-parsed (trigger in the migration SQL).
+model CdrFile {
+  id           String        @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  fileName     String        @unique @map("file_name")
+  /// From the file name (UTC).
+  fileTimeUtc  DateTime      @map("file_time_utc") @db.Timestamptz(6)
+  /// From the file name. Text: leading zeros are kept.
+  fileSuffix   String        @map("file_suffix")
+  /// SHA-256 we compute after download. Stops the same file being processed twice, even
+  /// if renamed.
+  checksum     String        @unique
+  downloadedAt DateTime      @map("downloaded_at") @db.Timestamptz(6)
+  /// Null until the file is parsed.
+  rowCount     Int?          @map("row_count")
+  status       CdrFileStatus @default(downloaded)
+  error        String?
+
+  records CdrRecord[]
+
+  @@map("cdr_file")
+}
+
+enum CdrRecordStatus {
+  pending
+  charged
+  unmatched
+  flagged
+  ignored
+
+  @@map("cdr_record_status")
+}
+
+/// Why a CDR row was flagged for review.
+enum CdrFlagReason {
+  no_package
+  wrong_currency
+  unknown_network
+
+  @@map("cdr_flag_reason")
+}
+
+/// T46. One row of a CDR file: the billing source. Column names follow Yesim's NRT CDR
+/// specification v3.0; columns are read by header name, never by position. Visible to the
+/// reseller only (raw holds IMEI and phone numbers).
+/// Status "flagged" means not charged (wrong currency, unknown network). A row without a
+/// package is charged and still gets flag_reason = no_package.
+/// Protected: only status may change; esim_id, network_id, flag_reason and ignore_reason may
+/// be filled once (trigger in the migration SQL).
+model CdrRecord {
+  id                String          @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  cdrFileId         String          @map("cdr_file_id") @db.Uuid
+  /// Our record key together with cdr_file_id: Yesim's CSV has no record ID.
+  rowNumber         Int             @map("row_number")
+  /// Hash of the row contents: a second guard against duplicates. Unique: the CDR loader
+  /// skips duplicates with ON CONFLICT DO NOTHING.
+  rowHash           String          @unique @map("row_hash")
+  /// ICCID. The eSIM is matched by ICCID, IMSI or SUBSCRIBER_ID, so each may be empty.
+  iccid             String?
+  /// IMSI.
+  imsi              String?
+  /// SUBSCRIBER_ID.
+  yesimSubscriberId String?         @map("yesim_subscriber_id")
+  /// Null until matched.
+  esimId            String?         @map("esim_id") @db.Uuid
+  /// USAGE_TYPE_ID (33 = data; 1/15 calls, 21/22 SMS, 40/41 VoIP).
+  usageTypeId       Int             @map("usage_type_id")
+  /// SESSION_ID. Groups related rows, which can span files.
+  sessionId         String          @map("session_id")
+  /// USAGE_DATE_UTC, the event time.
+  usageDateUtc      DateTime        @map("usage_date_utc") @db.Timestamptz(6)
+  /// MCC of the visited network, as an integer as received.
+  mcc               Int
+  /// MNC as an integer: leading zeros are lost. Normalized for the network lookup:
+  /// >= 100 as is; 10-99 try "20" then "020"; 0-9 try "02" then "002".
+  mnc               Int
+  /// Null until matched (an unknown network flags the row).
+  networkId         String?         @map("network_id") @db.Uuid
+  /// TOTAL_QTY. Bytes for data rows.
+  totalQty          BigInt          @map("total_qty")
+  /// CUSTO_ACCOUNT_ID.
+  custoAccountId    String          @map("custo_account_id")
+  /// CUSTO_CHARGE: the charge to our account.
+  custoCharge       Decimal         @map("custo_charge") @db.Decimal(18, 6)
+  /// SUBS_ACCOUNT_ID. Present only when charged from an account balance.
+  subsAccountId     String?         @map("subs_account_id")
+  /// SUBS_CHARGE. Present only when charged from an account balance.
+  subsCharge        Decimal?        @map("subs_charge") @db.Decimal(18, 6)
+  /// Open: a non-EUR row is flagged, so this has no EUR check.
+  currency          String
+  /// The original row, exactly as received.
+  raw               String
+  status            CdrRecordStatus @default(pending)
+  /// Why the row was flagged. Null = not flagged. Fill once.
+  /// Added 22 Dec; not yet in the ER model.
+  flagReason        CdrFlagReason?  @map("flag_reason")
+  /// Required when status = ignored, empty otherwise (check in the migration SQL). Fill once.
+  /// Added 22 Dec; not yet in the ER model.
+  ignoreReason      String?         @map("ignore_reason")
+
+  cdrFile    CdrFile            @relation(fields: [cdrFileId], references: [id], onDelete: Restrict)
+  esim       Esim?              @relation(fields: [esimId], references: [id], onDelete: Restrict)
+  network    Network?           @relation(fields: [networkId], references: [id], onDelete: Restrict)
+  packages   CdrRecordPackage[]
+  usageEvent UsageEvent?
+
+  @@unique([cdrFileId, rowNumber])
+  @@index([esimId])
+  @@index([networkId])
+  @@index([status])
+  @@index([usageDateUtc])
+  @@map("cdr_record")
+}
+
+/// T47. Which package instances a CDR row used. One row can use more than one package.
+model CdrRecordPackage {
+  cdrRecordId        String  @map("cdr_record_id") @db.Uuid
+  /// From PREPAID_PACKAGE_IDS, split on "-".
+  yesimSubsPackageId String  @map("yesim_subs_package_id")
+  /// Null until matched.
+  esimPackageId      String? @map("esim_package_id") @db.Uuid
+  /// From PREPAID_PACKAGE_QTYS (same position in the list).
+  qty                BigInt
+
+  cdrRecord   CdrRecord    @relation(fields: [cdrRecordId], references: [id], onDelete: Restrict)
+  esimPackage EsimPackage? @relation(fields: [esimPackageId], references: [id], onDelete: Restrict)
+
+  @@id([cdrRecordId, yesimSubsPackageId])
+  @@index([esimPackageId])
+  @@index([yesimSubsPackageId])
+  @@map("cdr_record_package")
+}
+
+/// T32. [RLS] One chargeable usage, created from one CDR record. Billed exactly once.
+/// Fully append-only (trigger in the migration SQL).
+model UsageEvent {
+  id          String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// The eSIM's owner at occurred_at (from esim_assignment).
+  orgId       String   @map("org_id") @db.Uuid
+  /// One usage event per CDR row.
+  cdrRecordId String   @unique @map("cdr_record_id") @db.Uuid
+  esimId      String   @map("esim_id") @db.Uuid
+  /// Required: a row with an unknown network is flagged and not charged until it is fixed.
+  networkId   String   @map("network_id") @db.Uuid
+  country     String
+  /// 33 = data.
+  usageTypeId Int      @map("usage_type_id")
+  /// TOTAL_QTY (bytes for data rows).
+  bytes       BigInt
+  /// CUSTO_CHARGE from the row.
+  yesimCost   Decimal  @map("yesim_cost") @db.Decimal(18, 6)
+  /// Session time from the record.
+  occurredAt  DateTime @map("occurred_at") @db.Timestamptz(6)
+
+  org               Org                @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  cdrRecord         CdrRecord          @relation(fields: [cdrRecordId], references: [id], onDelete: Restrict)
+  esim              Esim               @relation(fields: [esimId], references: [id], onDelete: Restrict)
+  network           Network            @relation(fields: [networkId], references: [id], onDelete: Restrict)
+  ledgerTransaction LedgerTransaction?
+
+  @@index([orgId, occurredAt])
+  @@index([esimId, occurredAt])
+  @@index([networkId])
+  @@map("usage_event")
+}
+
+enum WebhookEventType {
+  es2
+  usage_threshold
+  low_credit
+
+  @@map("webhook_event_type")
+}
+
+/// T34. A webhook received from Yesim, stored before processing (processing is idempotent).
+model WebhookEvent {
+  id          String           @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  type        WebhookEventType
+  rawPayload  Json             @map("raw_payload") @db.JsonB
+  /// Null when the webhook doesn't carry it.
+  iccid       String?
+  /// Yesim's subscriber ID. Null when the webhook doesn't carry it.
+  subsId      String?          @map("subs_id")
+  receivedAt  DateTime         @default(now()) @map("received_at") @db.Timestamptz(6)
+  /// Null until processed.
+  processedAt DateTime?        @map("processed_at") @db.Timestamptz(6)
+
+  @@index([processedAt])
+  @@index([iccid])
+  @@map("webhook_event")
+}
+
+// ===========================================================================
+// I. Wallets and ledger
+// ===========================================================================
+
+enum LedgerAccountKind {
+  org_wallet
+  sales_income
+  yesim_cost
+  yesim_balance
+  overrun_loss
+  rounding
+  unattributed
+
+  @@map("ledger_account_kind")
+}
+
+enum LedgerAccountStatus {
+  active
+  blocked
+
+  @@map("ledger_account_status")
+}
+
+/// T35. A ledger account. Balances are never stored: they are calculated from ledger_entry.
+/// Every org has one org_wallet; the reseller and each sub-reseller also have one
+/// sales_income. System accounts (org_id null) belong to the reseller.
+model LedgerAccount {
+  id       String              @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// Null for system accounts.
+  orgId    String?             @map("org_id") @db.Uuid
+  kind     LedgerAccountKind
+  /// Must be EUR (check in the migration SQL).
+  currency String              @default("EUR")
+  status   LedgerAccountStatus @default(active)
+
+  org     Org?          @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  entries LedgerEntry[]
+
+  /// One account of each kind per org.
+  @@unique([orgId, kind], map: "ledger_account_org_kind_key", where: raw("(org_id IS NOT NULL)"))
+  /// One system account of each kind.
+  @@unique([kind], map: "ledger_account_system_kind_key", where: raw("(org_id IS NULL)"))
+  @@index([orgId])
+  @@map("ledger_account")
+}
+
+enum LedgerTransactionType {
+  top_up
+  usage_charge
+  adjustment
+  reversal
+  overrun
+
+  @@map("ledger_transaction_type")
+}
+
+/// T36. One ledger transaction. Its entries add up to 0 (checked at commit by a trigger in
+/// the migration SQL). Read only through ledger_entry, which has row-level security.
+/// Fully append-only: corrections are reversals.
+/// Overrun: when late usage would take a wallet below 0, the wallet is charged down to 0
+/// and the rest is posted inside the same usage_charge transaction, as extra entries to the
+/// overrun_loss account. The overrun type is only for manual or late overrun corrections,
+/// with no usage-event link.
+model LedgerTransaction {
+  id                    String                @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  type                  LedgerTransactionType
+  /// Set for usage_charge only. Rules per type: check in the migration SQL.
+  usageEventId          String?               @unique @map("usage_event_id") @db.Uuid
+  /// Set for top_up.
+  topUpId               String?               @unique @map("top_up_id") @db.Uuid
+  /// Set for reversal. A transaction is reversed at most once.
+  reversesTransactionId String?               @unique @map("reverses_transaction_id") @db.Uuid
+  /// Null = system (usage charges are posted by the worker, with no user).
+  createdById           String?               @map("created_by") @db.Uuid
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  usageEvent          UsageEvent?        @relation(fields: [usageEventId], references: [id], onDelete: Restrict)
+  topUp               TopUp?             @relation(fields: [topUpId], references: [id], onDelete: Restrict)
+  reversesTransaction LedgerTransaction? @relation("LedgerReversal", fields: [reversesTransactionId], references: [id], onDelete: Restrict)
+  reversedBy          LedgerTransaction? @relation("LedgerReversal")
+  createdBy           User?              @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  entries             LedgerEntry[]
+
+  @@index([createdById])
+  @@index([createdAt])
+  @@map("ledger_transaction")
+}
+
+/// T37. [RLS] One line of a ledger transaction. + credit / - debit. Fully append-only.
+model LedgerEntry {
+  id                  String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  ledgerTransactionId String   @map("ledger_transaction_id") @db.Uuid
+  ledgerAccountId     String   @map("ledger_account_id") @db.Uuid
+  /// Copy of ledger_account.org_id, for row-level security. Null for system accounts
+  /// (visible to reseller users only).
+  orgId               String?  @map("org_id") @db.Uuid
+  /// + credit / - debit.
+  amount              Decimal  @db.Decimal(18, 6)
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  ledgerTransaction LedgerTransaction @relation(fields: [ledgerTransactionId], references: [id], onDelete: Restrict)
+  ledgerAccount     LedgerAccount     @relation(fields: [ledgerAccountId], references: [id], onDelete: Restrict)
+  org               Org?              @relation(fields: [orgId], references: [id], onDelete: Restrict)
+
+  @@index([ledgerTransactionId])
+  @@index([ledgerAccountId, createdAt])
+  @@index([orgId])
+  @@map("ledger_entry")
+}
+
+/// T38. [RLS] A parent adds credit to a child's wallet. Visible to both orgs.
+/// Real money changes hands outside the platform. Fully append-only.
+model TopUp {
+  id               String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  /// The receiving child.
+  orgId            String   @map("org_id") @db.Uuid
+  /// The parent.
+  fromOrgId        String   @map("from_org_id") @db.Uuid
+  amount           Decimal  @db.Decimal(18, 6)
+  paymentReference String   @map("payment_reference")
+  createdById      String   @map("created_by") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  org               Org                @relation("TopUpReceiver", fields: [orgId], references: [id], onDelete: Restrict)
+  fromOrg           Org                @relation("TopUpGiver", fields: [fromOrgId], references: [id], onDelete: Restrict)
+  createdBy         User               @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  ledgerTransaction LedgerTransaction?
+
+  @@index([orgId])
+  @@index([fromOrgId])
+  @@index([createdById])
+  @@map("top_up")
+}
+
+/// T39. [RLS] A credit alert for an org's wallet.
+model CreditAlertRule {
+  id           String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  orgId        String   @map("org_id") @db.Uuid
+  thresholdEur Decimal  @map("threshold_eur") @db.Decimal(18, 6)
+  /// Never null (NOT NULL is set in the migration SQL). Empty list = no emails.
+  emails       String[] @default([])
+  active       Boolean  @default(true)
+
+  org           Org                 @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  notifications AlertNotification[]
+
+  @@index([orgId])
+  @@map("credit_alert_rule")
+}
+
+/// T40. One alert sent for a credit alert rule.
+model AlertNotification {
+  id                String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  creditAlertRuleId String   @map("credit_alert_rule_id") @db.Uuid
+  sentAt            DateTime @map("sent_at") @db.Timestamptz(6)
+  balanceAtSend     Decimal  @map("balance_at_send") @db.Decimal(18, 6)
+
+  creditAlertRule CreditAlertRule @relation(fields: [creditAlertRuleId], references: [id], onDelete: Restrict)
+
+  @@index([creditAlertRuleId, sentAt])
+  @@map("alert_notification")
+}
+
+// ===========================================================================
+// J. Reconciliation with Yesim
+// ===========================================================================
+
+/// T41. Our Yesim balance, read from getResellerInfo.
+model YesimBalanceSnapshot {
+  id      String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  takenAt DateTime @map("taken_at") @db.Timestamptz(6)
+  /// Parsed from Yesim's comma-decimal string (e.g. "8870,59").
+  balance Decimal  @db.Decimal(18, 6)
+
+  openingRuns ReconciliationRun[] @relation("ReconciliationOpening")
+  closingRuns ReconciliationRun[] @relation("ReconciliationClosing")
+
+  @@index([takenAt])
+  @@map("yesim_balance_snapshot")
+}
+
+/// T42. A top-up of our Yesim balance, recorded by a reseller admin.
+/// Used by daily reconciliation; never deleted; edits are audited. DELETE and TRUNCATE are
+/// blocked (trigger in the migration SQL); UPDATE is allowed so typos can be fixed.
+model YesimTopUp {
+  id          String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  amount      Decimal  @db.Decimal(18, 6)
+  paidOn      DateTime @map("paid_on") @db.Date
+  reference   String
+  enteredById String   @map("entered_by") @db.Uuid
+
+  enteredBy User @relation(fields: [enteredById], references: [id], onDelete: Restrict)
+
+  @@index([paidOn])
+  @@index([enteredById])
+  @@map("yesim_top_up")
+}
+
+enum ReconciliationStatus {
+  ok
+  unattributed
+  incident
+
+  @@map("reconciliation_status")
+}
+
+/// T43. The daily reconciliation. Yesim charges for the day = opening balance - closing
+/// balance + Yesim top-ups, compared with the sum of CUSTO_CHARGE for the day.
+model ReconciliationRun {
+  id                String               @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  runDate           DateTime             @unique @map("run_date") @db.Date
+  openingSnapshotId String               @map("opening_snapshot_id") @db.Uuid
+  closingSnapshotId String               @map("closing_snapshot_id") @db.Uuid
+  yesimTopUpsTotal  Decimal              @map("yesim_top_ups_total") @db.Decimal(18, 6)
+  yesimCharges      Decimal              @map("yesim_charges") @db.Decimal(18, 6)
+  attributedTotal   Decimal              @map("attributed_total") @db.Decimal(18, 6)
+  overrunTotal      Decimal              @map("overrun_total") @db.Decimal(18, 6)
+  /// Within 0.5%: posted to unattributed. Larger: an incident.
+  gap               Decimal              @db.Decimal(18, 6)
+  status            ReconciliationStatus
+
+  openingSnapshot YesimBalanceSnapshot @relation("ReconciliationOpening", fields: [openingSnapshotId], references: [id], onDelete: Restrict)
+  closingSnapshot YesimBalanceSnapshot @relation("ReconciliationClosing", fields: [closingSnapshotId], references: [id], onDelete: Restrict)
+
+  @@index([openingSnapshotId])
+  @@index([closingSnapshotId])
+  @@map("reconciliation_run")
+}

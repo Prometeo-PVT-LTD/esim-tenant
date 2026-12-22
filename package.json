@@ -12,6 +12,10 @@
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "test:integration": "turbo run test:integration",
+    "migrate:check": "turbo run migrate:check",
+    "db:migrate": "pnpm --filter @esim-tenant/api db:migrate",
+    "db:reset": "pnpm --filter @esim-tenant/api db:reset",
     "format": "prettier --write ."
   },
   "prettier": "@esim-tenant/config/prettier",

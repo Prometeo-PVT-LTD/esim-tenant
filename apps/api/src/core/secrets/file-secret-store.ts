@@ -13,7 +13,7 @@ function secretName(variable: TenantEnvSecretFileName): SecretName {
 }
 
 /** Reads one secret file. Returns the value, or a problem that never includes the content. */
-function readSecretFile(
+export function readSecretFile(
   variable: TenantEnvSecretFileName,
   path: string,
 ): { value: string } | { problem: string } {

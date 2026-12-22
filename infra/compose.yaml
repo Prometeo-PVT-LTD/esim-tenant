@@ -1,5 +1,9 @@
-# Local development only. Run from the repo root:
-#   podman compose --env-file .env -f infra/compose.yaml up --build -d
+# Local development only. Run from the repo root (see the README, "Run it with Podman"):
+#   podman compose --env-file .env -f infra/compose.yaml build
+#   podman compose --env-file .env -f infra/compose.yaml up -d postgres
+#   podman compose --env-file .env -f infra/compose.yaml run --rm api node dist/migrate.js
+#   podman compose --env-file .env -f infra/compose.yaml up -d
+# api and worker stop at startup if a migration is missing, so run the migrate step first.
 # The ports are open on this machine only.
 # Before the first run, create the secret files in .secrets/ (see the README).
 name: esim-tenant
@@ -43,7 +47,7 @@ services:
       timeout: 3s
       retries: 10
 
-  # The HTTP API. Not connected to the database yet.
+  # The HTTP API. Also used for the one-off migrate step (node dist/migrate.js).
   api:
     image: localhost/esim-tenant-api
     build:
@@ -55,6 +59,10 @@ services:
     secrets: *tenant-secrets
     ports:
       - "127.0.0.1:5100:5100"
+    # waits for the database with "up -d" (podman-compose 1.6 ignores it with an attached "up")
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   # The job worker: the same image as api, started with the worker command.
   worker:
@@ -63,7 +71,10 @@ services:
     environment: *tenant-environment
     secrets: *tenant-secrets
     depends_on:
-      - api
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
 
 # Local secret files: one value per file, in .secrets/ in the repo root (never committed).
 # Locally SFTP uses a password; a tenant whose Yesim access uses a key gets SFTP_KEY_FILE instead.
