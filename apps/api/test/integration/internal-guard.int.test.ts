@@ -259,6 +259,7 @@ describe("refused and failed calls", () => {
       expect(result.body).toEqual({
         error: { code: "internal_error", message: "Internal error" },
       });
+      expect(internalApiErrorSchema.parse(result.body)).toEqual(result.body);
       expect(result.text).not.toContain("boom");
       expect(result.text).not.toContain(SECRET_IN_ERROR);
       expect(await newRows()).toMatchObject([

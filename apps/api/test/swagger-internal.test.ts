@@ -122,7 +122,7 @@ describe("Swagger: the /internal/v1 routes", () => {
       );
     });
 
-    it("shows the standard error body for 401, 422 when there is input, and 500", () => {
+    it("shows the contract's error body for 401, 422 when there is input, and 500", () => {
       const op = operation(name);
       const errorSchema = openApiSchema(internalApiErrorSchema, "output");
       expect(jsonSchemaOf(op.responses["401"])).toEqual(errorSchema);
@@ -131,9 +131,7 @@ describe("Swagger: the /internal/v1 routes", () => {
       } else {
         expect(op.responses["422"]).toBeUndefined();
       }
-      expect(jsonSchemaOf(op.responses["500"])).toMatchObject({
-        properties: { error: { properties: { code: { enum: ["internal_error"] } } } },
-      });
+      expect(jsonSchemaOf(op.responses["500"])).toEqual(errorSchema);
     });
   });
 

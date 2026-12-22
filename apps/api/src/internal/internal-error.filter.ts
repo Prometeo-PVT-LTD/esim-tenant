@@ -1,3 +1,4 @@
+import { INTERNAL_API_ERROR_HTTP_STATUS, type InternalApiError } from "@esim-tenant/contracts";
 import {
   type ArgumentsHost,
   Catch,
@@ -16,10 +17,10 @@ import { internalRequestState } from "./request-state.js";
 import { checkServiceKey } from "./service-key.js";
 import { rejectUnauthorized } from "./service-key.middleware.js";
 
-/** The body of every 500. Never the error's text, stack or SQL. */
-export const INTERNAL_ERROR_BODY = {
+/** The body of every 500 (the contract's internal_error). Never the error's text, stack or SQL. */
+export const INTERNAL_ERROR_BODY: InternalApiError = {
   error: { code: "internal_error", message: "Internal error" },
-} as const;
+};
 
 interface Outcome {
   readonly status: number;
@@ -40,7 +41,7 @@ function isBodyError(error: unknown): boolean {
 
 function outcomeOf(error: unknown): Outcome {
   if (error instanceof InternalApiException) {
-    const status = { not_found: 404, conflict: 409, invalid_input: 422 }[error.code];
+    const status = INTERNAL_API_ERROR_HTTP_STATUS[error.code];
     const body = {
       error: {
         code: error.code,
@@ -63,7 +64,11 @@ function outcomeOf(error: unknown): Outcome {
       auditReason: null,
     };
   }
-  return { status: 500, body: INTERNAL_ERROR_BODY, auditReason: "internal_error" };
+  return {
+    status: INTERNAL_API_ERROR_HTTP_STATUS.internal_error,
+    body: INTERNAL_ERROR_BODY,
+    auditReason: INTERNAL_ERROR_BODY.error.code,
+  };
 }
 
 /**

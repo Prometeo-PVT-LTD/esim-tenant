@@ -783,7 +783,8 @@
                 "enum": [
                   "unauthorized",
                   "not_found",
-                  "conflict"
+                  "conflict",
+                  "internal_error"
                 ]
               },
               "message": {

@@ -41,9 +41,15 @@ Every response that isn't 2xx has this body:
 | 404 | `not_found` | optional JSON object |
 | 409 | `conflict` | optional JSON object |
 | 422 | `invalid_input` | required: `{ "issues": [{ "path": "firstAdmin.email", "message": "Invalid email" }] }` |
+| 500 | `internal_error` | none |
 
 - `path` names the wrong field, with dots for nested fields.
 - `details` never contains secrets or the values that were sent.
+- A 500 always has the same body: `{ "error": { "code": "internal_error", "message": "Internal error" } }`.
+  It never contains the error's text, a stack trace or SQL; the details are only in the tenant's
+  log, under the request id.
+- Callers treat any 5xx as "retry later", whatever the body. A 502 or 503 from a proxy may have
+  a different body, or none.
 
 ## The limits object
 
