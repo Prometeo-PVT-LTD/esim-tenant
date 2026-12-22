@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,12 @@ export const TEST_VALUES = {
   SFTP_USER: "example-user",
 };
 
+/** A made-up service key for tests, in the real format (43 base64url characters). Not real. */
+export const TEST_SERVICE_KEY = "made-up-test-service-key-000000000000000001";
+
+/** The SHA-256 hex of TEST_SERVICE_KEY, as SERVICE_KEY_HASH_FILE holds it. */
+export const TEST_SERVICE_KEY_HASH = createHash("sha256").update(TEST_SERVICE_KEY).digest("hex");
+
 /** Made-up secret values for tests, written to temporary files. None of these are real. */
 export const TEST_SECRETS = {
   DATABASE_URL_FILE: "postgresql://test-user:made-up-db-password@localhost:5432/test",
@@ -18,7 +25,7 @@ export const TEST_SECRETS = {
   SFTP_PASSWORD_FILE: "made-up-sftp-password-0001",
   JWT_SIGNING_KEY_FILE: "made-up-jwt-signing-key-0001",
   PLATFORM_PUBLIC_KEY_FILE: "made-up-platform-public-key-0001",
-  SERVICE_KEY_HASH_FILE: "made-up-service-key-hash-0001",
+  SERVICE_KEY_HASH_FILE: TEST_SERVICE_KEY_HASH,
 } as const;
 
 /** A temporary folder for secret files. Call remove() when done. */

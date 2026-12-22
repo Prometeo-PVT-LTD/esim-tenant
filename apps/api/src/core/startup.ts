@@ -2,6 +2,9 @@ import { ConfigError, loadConfig, type TenantConfig } from "./config/config.js";
 import { FileSecretStore } from "./secrets/file-secret-store.js";
 import { type SecretStore, SecretsError } from "./secrets/secret-store.js";
 
+/** A stored service key hash: SHA-256 of the key, as 64 lowercase hex characters. */
+export const SERVICE_KEY_HASH_PATTERN = /^[0-9a-f]{64}$/;
+
 /** Everything the app needs from its environment, loaded once at startup. */
 export interface Settings {
   readonly config: TenantConfig;
@@ -30,6 +33,15 @@ export function loadSettings(env: NodeJS.ProcessEnv): Settings {
   } catch (error) {
     if (!(error instanceof SecretsError)) throw error;
     messages.push(error.message);
+  }
+  // The /internal routes compare against this hash; a wrong format would refuse every call.
+  if (secrets && !SERVICE_KEY_HASH_PATTERN.test(secrets.get("SERVICE_KEY_HASH"))) {
+    messages.push(
+      new SecretsError([
+        "SERVICE_KEY_HASH_FILE: must hold the SHA-256 of the service key, as 64 lowercase hex characters",
+      ]).message,
+    );
+    secrets = undefined;
   }
 
   if (!config || !secrets) throw new StartupSettingsError(messages.join("\n"));

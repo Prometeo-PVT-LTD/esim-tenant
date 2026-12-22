@@ -2,7 +2,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDatabase, type TestDatabase } from "./test-database.js";
 
-/** The 48 tenant tables of the ER model (Part 2). */
+/** The 49 tenant tables of the ER model (Part 2). */
 const TENANT_TABLES = [
   "alert_notification",
   "audit_event",
@@ -31,6 +31,7 @@ const TENANT_TABLES = [
   "permission",
   "reconciliation_run",
   "refresh_token",
+  "revoked_support_session",
   "role_permission",
   "role_template",
   "sale",
@@ -103,7 +104,7 @@ async function column(table: string, name: string) {
 }
 
 describe("tenant schema", () => {
-  it("has exactly the 48 tables of the ER model, plus the migrations table", async () => {
+  it("has exactly the 49 tables of the ER model, plus the migrations table", async () => {
     const { rows } = await client.query<{ table_name: string }>(
       `SELECT table_name FROM information_schema.tables
        WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name`,
@@ -112,15 +113,15 @@ describe("tenant schema", () => {
     expect(names.filter((name) => name !== "_prisma_migrations")).toEqual(
       [...TENANT_TABLES].sort(),
     );
-    expect(TENANT_TABLES).toHaveLength(48);
+    expect(TENANT_TABLES).toHaveLength(49);
   });
 
-  it("has 26 enums, all in snake_case", async () => {
+  it("has 27 enums, all in snake_case", async () => {
     const { rows } = await client.query<{ typname: string }>(
       `SELECT t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
        WHERE n.nspname = 'public' AND t.typtype = 'e'`,
     );
-    expect(rows).toHaveLength(26);
+    expect(rows).toHaveLength(27);
     for (const { typname } of rows) expect(typname).toMatch(/^[a-z][a-z0-9_]*$/);
     expect(rows.map((row) => row.typname)).toContain("org_type");
   });
@@ -164,5 +165,66 @@ describe("tenant schema", () => {
       { numeric_precision: 18, numeric_scale: 6 },
       { numeric_precision: 18, numeric_scale: 8 },
     ]);
+  });
+
+  it.each([
+    // [column, type, nullable, default]
+    ["limits_platform_updated_at", "timestamptz", "NO", null],
+    ["bootstrapped_at", "timestamptz", "YES", null],
+    ["first_admin_email", "citext", "NO", null],
+    ["first_admin_invited_at", "timestamptz", "YES", null],
+    ["suspended_at", "timestamptz", "YES", null],
+    ["initial_sync_status", "initial_sync_status", "NO", "'not_requested'::initial_sync_status"],
+    ["initial_sync_requested_at", "timestamptz", "YES", null],
+    ["initial_sync_finished_at", "timestamptz", "YES", null],
+    ["initial_sync_error", "text", "YES", null],
+    ["live_at", "timestamptz", "YES", null],
+    ["yesim_balance_alert_eur", "numeric", "YES", null],
+  ])("has tenant_settings.%s (%s, nullable %s)", async (name, type, nullable, defaultValue) => {
+    expect(await column("tenant_settings", name)).toEqual({
+      udt_name: type,
+      is_nullable: nullable,
+      column_default: defaultValue,
+    });
+  });
+
+  it("lists the initial sync statuses in order", async () => {
+    const { rows } = await client.query<{ value: string }>(
+      `SELECT unnest(enum_range(NULL::initial_sync_status))::text AS value`,
+    );
+    expect(rows.map((row) => row.value)).toEqual([
+      "not_requested",
+      "waiting",
+      "running",
+      "done",
+      "failed",
+    ]);
+  });
+
+  it("allows a null org_id on audit_event, for system and platform actions", async () => {
+    expect((await column("audit_event", "org_id"))?.is_nullable).toBe("YES");
+  });
+
+  it("keys revoked_support_session by the platform's session id, with no default", async () => {
+    expect(await column("revoked_support_session", "session_id")).toEqual({
+      udt_name: "uuid",
+      is_nullable: "NO",
+      column_default: null,
+    });
+    expect(await column("revoked_support_session", "revoked_at")).toEqual({
+      udt_name: "timestamptz",
+      is_nullable: "NO",
+      column_default: "CURRENT_TIMESTAMP",
+    });
+    expect(await column("revoked_support_session", "expires_at")).toEqual({
+      udt_name: "timestamptz",
+      is_nullable: "NO",
+      column_default: null,
+    });
+    const { rows } = await client.query(
+      `SELECT 1 FROM information_schema.table_constraints
+       WHERE table_name = 'revoked_support_session' AND constraint_type = 'FOREIGN KEY'`,
+    );
+    expect(rows).toHaveLength(0);
   });
 });

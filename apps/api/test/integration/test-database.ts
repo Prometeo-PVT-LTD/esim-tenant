@@ -1,11 +1,18 @@
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { loadLocalEnvFile } from "../../src/core/config/local-env.js";
 import { migrateFromUrlFile } from "../../src/core/database/migrate-command.js";
+import { MIGRATIONS_DIR } from "../../src/core/database/schema-version.service.js";
 import { readSecretFile } from "../../src/core/secrets/file-secret-store.js";
+
+const SCHEMA_FILE = fileURLToPath(new URL("../../prisma/schema.prisma", import.meta.url));
+const PRISMA_CLI = createRequire(import.meta.url).resolve("prisma/build/index.js");
 
 /**
  * The URL of a Postgres user that may create databases: DATABASE_URL in CI, or the file
@@ -35,6 +42,11 @@ export interface TestDatabase {
   readonly urlFile: string;
   /** Runs the real migrate command against this database and collects its output. */
   migrate(): Promise<MigrateResult>;
+  /**
+   * Applies only the named migrations, as an older app version would have, using the
+   * migration tool with a temporary folder that holds copies of just those migrations.
+   */
+  applyOnly(migrationNames: readonly string[]): void;
   drop(): Promise<void>;
 }
 
@@ -67,6 +79,46 @@ export async function createEmptyTestDatabase(): Promise<TestDatabase> {
         err: (line) => lines.push(line),
       });
       return { exitCode, lines };
+    },
+    applyOnly(migrationNames) {
+      const work = mkdtempSync(join(tmpdir(), "tenant-test-migrations-"));
+      try {
+        const folder = join(work, "migrations");
+        mkdirSync(folder);
+        cpSync(join(MIGRATIONS_DIR, "migration_lock.toml"), join(folder, "migration_lock.toml"));
+        for (const name of migrationNames) {
+          cpSync(join(MIGRATIONS_DIR, name), join(folder, name), { recursive: true });
+        }
+        const config = join(work, "prisma.config.mjs");
+        // The URL comes from the environment of this one call; it is never written to disk.
+        writeFileSync(
+          config,
+          [
+            "export default {",
+            `  schema: ${JSON.stringify(SCHEMA_FILE)},`,
+            `  migrations: { path: ${JSON.stringify(folder)} },`,
+            "  datasource: { url: process.env.DATABASE_URL },",
+            "};",
+            "",
+          ].join("\n"),
+        );
+        const result = spawnSync(
+          process.execPath,
+          [PRISMA_CLI, "migrate", "deploy", "--config", config],
+          {
+            env: {
+              ...process.env,
+              DATABASE_URL: url.toString(),
+              PRISMA_HIDE_UPDATE_MESSAGE: "1",
+              CHECKPOINT_DISABLE: "1",
+            },
+            encoding: "utf8",
+          },
+        );
+        if (result.status !== 0) throw new Error(`Applying ${migrationNames.join(", ")} failed.`);
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
     },
     async drop() {
       rmSync(dir, { recursive: true, force: true });

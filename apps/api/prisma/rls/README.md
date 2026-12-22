@@ -23,8 +23,9 @@ Every table marked [RLS] in the ER model has an `org_id` column (17 tables):
   - sub-reseller users: itself and its agents
   - agent users: itself
 - A row is visible only if its `org_id` is in that list.
-- A row with `org_id` = null (for example a `ledger_entry` on a system account, or an
-  unassigned `yesim_account`) is visible to reseller users only.
+- A row with `org_id` = null (for example a `ledger_entry` on a system account, an
+  unassigned `yesim_account`, or an `audit_event` for a system or platform action such as
+  an `/internal/v1` call) is visible to reseller users only.
 - Background jobs run as an explicit system principal, never with row-level security
   switched off.
 - Tenant-wide reference tables (`network`, `yesim_zone`, `yesim_template`…) have no
@@ -39,3 +40,7 @@ role that is not limited by the policies), or they will give wrong answers:
 - `org_check_parent` reads the parent `org`
 - `ledger_entry_check_org` reads the `ledger_account`
 - `ledger_transaction_check_balance` sums every `ledger_entry` of the transaction
+
+The audit writer (`src/core/audit`) has the same need: it reads the newest `audit_event`
+row of the whole table to link the hash chain. If it could see only some orgs' rows, the
+chain would fork.
