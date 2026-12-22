@@ -4,6 +4,7 @@ import { DatabaseModule } from "./core/database/database.module.js";
 import { SecretsModule } from "./core/secrets/secrets.module.js";
 import type { Settings } from "./core/startup.js";
 import { HealthModule } from "./health/health.module.js";
+import { InternalModule } from "./internal/internal.module.js";
 
 /** Everything the HTTP API loads. */
 @Module({})
@@ -16,6 +17,7 @@ export class ApiModule {
         SecretsModule.forRoot(settings.secrets),
         DatabaseModule,
         HealthModule,
+        InternalModule,
       ],
     };
   }

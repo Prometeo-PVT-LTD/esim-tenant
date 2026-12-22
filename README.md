@@ -44,7 +44,7 @@ password lives only in the two `database_url` files, never in `.env`:
 | `sftp_password` | The Yesim SFTP password (for CDR files) |
 | `jwt_signing_key` | A long random value, for example from `openssl rand -hex 32` |
 | `platform_public_key` | The platform's public key. Any placeholder text until break-glass is built |
-| `service_key_hash` | The hash of this tenant's service key. Any placeholder text until the `/internal` endpoints are built |
+| `service_key_hash` | The SHA-256 of this tenant's service key, as 64 lowercase hex characters. See "Internal API locally" below |
 
 For example:
 
@@ -174,13 +174,59 @@ podman machine set --memory 4096
 podman machine start
 ```
 
+## Internal API locally
+
+The platform calls this app under `/internal/v1` with a service key. Locally you play the
+platform yourself. The app stores only the key's hash, never the key.
+
+**Make a key, once.** The key is 32 random bytes in base64url (43 characters, letters,
+digits, `-` and `_` only). These commands keep the key in `.secrets/service_key.local`, for
+your own curl calls (the app never reads that file), and write its hash for the app:
+
+```bash
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > .secrets/service_key.local
+printf '%s' "$(cat .secrets/service_key.local)" | openssl dgst -sha256 -r | cut -d' ' -f1 > .secrets/service_key_hash
+```
+
+Then restart the API. It stops at startup if `service_key_hash` is not 64 lowercase hex
+characters. Never paste the key into chat, tickets or code.
+
+**Call it.** In the same terminal:
+
+```bash
+KEY=$(cat .secrets/service_key.local)
+B=http://localhost:5100/internal/v1
+curl -s -H "Authorization: ServiceKey $KEY" $B/status
+```
+
+Bootstrap first (use your own `TENANT_ID` from `.env`), then the other calls:
+
+```bash
+curl -s -X POST -H "Authorization: ServiceKey $KEY" -H 'Content-Type: application/json' $B/bootstrap -d '{"tenantId":"YOUR_TENANT_ID","tenantName":"Local Tenant","planCode":"INTERNAL","limits":{"maxSubResellers":10,"maxEsims":null,"maxUsers":50,"maxPackageTemplates":null,"customBranding":true,"customDomain":false,"apiAccess":false,"platformUpdatedAt":"2026-12-22T10:00:00Z"},"defaultSafetyBufferEur":"2.000000","firstAdmin":{"email":"first.admin@example.com"},"brand":{"displayName":"Local Brand"}}'
+curl -s -X PUT -H "Authorization: ServiceKey $KEY" -H 'Content-Type: application/json' $B/limits -d '{"maxSubResellers":10,"maxEsims":null,"maxUsers":50,"maxPackageTemplates":null,"customBranding":true,"customDomain":false,"apiAccess":false,"platformUpdatedAt":"2026-12-22T11:00:00Z","suspended":false}'
+curl -s -X POST -H "Authorization: ServiceKey $KEY" $B/initial-sync
+curl -s -X POST -H "Authorization: ServiceKey $KEY" $B/go-live
+curl -s -X POST -H "Authorization: ServiceKey $KEY" -H 'Content-Type: application/json' $B/support-sessions/019b4a3e-7c2a-7d1e-9f00-00000000c001/end -d '{"expiresAt":"2026-12-23T10:15:00Z"}'
+```
+
+To suspend, send `limits` again with `"suspended":true` and a later `platformUpdatedAt`; an
+older one is ignored. Add `-H 'X-Request-Id: my-test-1'` to any call to find it in
+`audit_event`.
+
+**In Swagger** (http://localhost:5100/docs): press **Authorize**, enter `ServiceKey `
+followed by the key under `ServiceKey`, and use the routes under **internal**. Swagger runs
+only when `SWAGGER_ENABLED=true`: `pnpm dev` and the local containers set it.
+
+Every call with a valid key, and every wrong key, adds a row to `audit_event`. The
+endpoints, errors and audit rows are described in `apps/api/src/internal/README.md`.
+
 ## Database
 
 The tenant database schema lives in `apps/api/prisma/`:
 
 | Path | What it is |
 |---|---|
-| `schema.prisma` | The 48 tenant tables (ER model, part 2) |
+| `schema.prisma` | The 49 tenant tables (ER model, part 2) |
 | `migrations/` | The SQL that builds the database, applied in order. Parts Prisma cannot express (checks, triggers, protected tables) are written by hand and marked "Hand-written" |
 | `rls/` | Row-level security: which tables get policies and the rules they follow. The policies themselves come later |
 

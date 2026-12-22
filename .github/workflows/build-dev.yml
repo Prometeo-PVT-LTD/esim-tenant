@@ -37,6 +37,7 @@ jobs:
         run: |
           podman build \
             -f "${{ matrix.containerfile }}" \
+            --build-arg "APP_VERSION=$TAG" \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             -t "$IMAGE:$TAG" \

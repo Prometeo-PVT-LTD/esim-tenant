@@ -76,8 +76,10 @@ async function blocked(sql: string, message: string | RegExp): Promise<void> {
 
 const settingsRow = (tenantId: string) =>
   `INSERT INTO tenant_settings (tenant_id, tenant_name, plan_code, custom_branding, custom_domain,
-     api_access, yesim_balance_alert_eur, limits_synced_at)
-   VALUES ('${tenantId}', 'Tenant', 'INTERNAL', true, true, true, 100, now())`;
+     api_access, yesim_balance_alert_eur, limits_synced_at, limits_platform_updated_at,
+     first_admin_email)
+   VALUES ('${tenantId}', 'Tenant', 'INTERNAL', true, true, true, 100, now(), now(),
+     'admin@example.com')`;
 
 const ledgerTransaction = (id: string, amounts: [number, number]) => `
   WITH t AS (INSERT INTO ledger_transaction (id, type) VALUES ('${id}', 'adjustment') RETURNING id)

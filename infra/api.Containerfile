@@ -1,5 +1,7 @@
 # Build from the repo root:
 #   podman build -f infra/api.Containerfile -t esim-tenant-api .
+# Add --build-arg APP_VERSION=<image tag> to set the version that GET /internal/v1/status
+# reports. The image workflows pass their tag; a local build reports "dev".
 
 FROM docker.io/library/node:22.23.5-slim AS build
 # OpenSSL here too: the migration tool picks its engine to match the OpenSSL it finds
@@ -23,6 +25,12 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends openssl \
   && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
+# Set here, in the final stage, so a new version does not rebuild the earlier steps.
+# The RUN line is needed: Podman's build cache does not see the value in ENV alone and
+# could reuse a layer holding an older version; it does see build arguments a RUN uses.
+ARG APP_VERSION=dev
+RUN echo "APP_VERSION=$APP_VERSION"
+ENV APP_VERSION=$APP_VERSION
 WORKDIR /app
 COPY --from=build /out/package.json ./
 COPY --from=build /out/node_modules ./node_modules

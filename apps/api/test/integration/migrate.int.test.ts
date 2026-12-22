@@ -68,6 +68,35 @@ describe("migrate command and startup check", () => {
     expect(evaluateSchema(status, MIGRATIONS_DIR).ok).toBe(true);
   });
 
+  it("upgrades a database that has only the init migration", async () => {
+    const old = await createEmptyTestDatabase();
+    const oldPrisma = new PrismaService({ get: () => old.url });
+    try {
+      old.applyOnly([INIT]);
+      const oldSchema = new SchemaVersionService(oldPrisma, { get: () => old.url }, MIGRATIONS_DIR);
+
+      // the app refuses to start and names the migrations that are missing
+      const before = await oldSchema.status();
+      const later = before.code.filter((name) => name !== INIT);
+      expect(later.length).toBeGreaterThan(0);
+      expect(before).toMatchObject({ version: INIT, missing: later });
+      expect(evaluateSchema(before, MIGRATIONS_DIR).ok).toBe(false);
+
+      // the migrate command applies only the missing ones
+      const { exitCode, lines } = await old.migrate();
+      expect(exitCode).toBe(0);
+      for (const name of later) expect(lines.join("\n")).toContain(name);
+      expect(lines.join("\n")).not.toContain(`Applying migration \`${INIT}\``);
+
+      const after = await oldSchema.status();
+      expect(after).toMatchObject({ version: later.at(-1), missing: [] });
+      expect(evaluateSchema(after, MIGRATIONS_DIR).ok).toBe(true);
+    } finally {
+      await oldPrisma.$disconnect();
+      await old.drop();
+    }
+  });
+
   it("fails on a wrong password without showing it", async () => {
     const wrong = new URL(db.url);
     wrong.password = "made-up-wrong-password";

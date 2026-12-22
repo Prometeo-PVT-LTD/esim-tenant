@@ -1,5 +1,5 @@
 // Tenant database: one per tenant, the same schema for every tenant.
-// Source: ER Model, Part 2 (48 tables). The database itself is the tenant, so no table
+// Source: ER Model, Part 2 (49 tables). The database itself is the tenant, so no table
 // has a tenant_id column; only tenant_settings holds the tenant's ID.
 //
 // Conventions:
@@ -36,28 +36,72 @@ datasource db {
 /// tenant_limit row in the platform database, refreshed whenever it changes.
 model TenantSettings {
   /// platform ref: the tenant's ID in the platform database. Not a foreign key.
-  tenantId                String   @id @map("tenant_id") @db.Uuid
-  tenantName              String   @map("tenant_name")
-  planCode                String   @map("plan_code")
+  tenantId                String            @id @map("tenant_id") @db.Uuid
+  tenantName              String            @map("tenant_name")
+  planCode                String            @map("plan_code")
   /// Copy of tenant_limit. Null = no limit (as on the platform).
-  maxSubResellers         Int?     @map("max_sub_resellers")
+  maxSubResellers         Int?              @map("max_sub_resellers")
   /// Copy of tenant_limit. Null = no limit.
-  maxEsims                Int?     @map("max_esims")
+  maxEsims                Int?              @map("max_esims")
   /// Copy of tenant_limit. Null = no limit.
-  maxUsers                Int?     @map("max_users")
+  maxUsers                Int?              @map("max_users")
   /// Copy of tenant_limit. Null = no limit.
-  maxPackageTemplates     Int?     @map("max_package_templates")
-  customBranding          Boolean  @default(false) @map("custom_branding")
-  customDomain            Boolean  @default(false) @map("custom_domain")
-  apiAccess               Boolean  @default(false) @map("api_access")
-  defaultSafetyBufferEur  Decimal  @default(2.00) @map("default_safety_buffer_eur") @db.Decimal(18, 6)
+  maxPackageTemplates     Int?              @map("max_package_templates")
+  customBranding          Boolean           @default(false) @map("custom_branding")
+  customDomain            Boolean           @default(false) @map("custom_domain")
+  apiAccess               Boolean           @default(false) @map("api_access")
+  defaultSafetyBufferEur  Decimal           @default(2.00) @map("default_safety_buffer_eur") @db.Decimal(18, 6)
   /// Enigma admins are alerted when our Yesim balance drops below this. At 0, all packages stop.
-  yesimBalanceAlertEur    Decimal  @map("yesim_balance_alert_eur") @db.Decimal(18, 6)
+  /// Null = no alert until an Enigma admin sets a threshold.
+  yesimBalanceAlertEur    Decimal?          @map("yesim_balance_alert_eur") @db.Decimal(18, 6)
   /// Never null (NOT NULL is set in the migration SQL). Empty list = no emails.
-  yesimBalanceAlertEmails String[] @default([]) @map("yesim_balance_alert_emails")
-  limitsSyncedAt          DateTime @map("limits_synced_at") @db.Timestamptz(6)
+  yesimBalanceAlertEmails String[]          @default([]) @map("yesim_balance_alert_emails")
+  limitsSyncedAt          DateTime          @map("limits_synced_at") @db.Timestamptz(6)
+  /// The platform's tenant_limit.updated_at from the last /internal/v1/limits call (or
+  /// bootstrap). A call with an older value is ignored.
+  limitsPlatformUpdatedAt DateTime          @map("limits_platform_updated_at") @db.Timestamptz(6)
+  /// Set by /internal/v1/bootstrap.
+  bootstrappedAt          DateTime?         @map("bootstrapped_at") @db.Timestamptz(6)
+  /// From bootstrap. The invite is sent by the users task.
+  firstAdminEmail         String            @map("first_admin_email") @db.Citext
+  /// Null until the first admin's invite is sent.
+  firstAdminInvitedAt     DateTime?         @map("first_admin_invited_at") @db.Timestamptz(6)
+  /// Set or cleared through /internal/v1/limits. When set: no sign-in and no new sales;
+  /// containers and jobs keep running.
+  suspendedAt             DateTime?         @map("suspended_at") @db.Timestamptz(6)
+  initialSyncStatus       InitialSyncStatus @default(not_requested) @map("initial_sync_status")
+  /// Set by the first /internal/v1/initial-sync call.
+  initialSyncRequestedAt  DateTime?         @map("initial_sync_requested_at") @db.Timestamptz(6)
+  initialSyncFinishedAt   DateTime?         @map("initial_sync_finished_at") @db.Timestamptz(6)
+  /// Null unless the initial sync failed.
+  initialSyncError        String?           @map("initial_sync_error")
+  /// Set by /internal/v1/go-live. The scheduler starts recurring jobs only when set.
+  liveAt                  DateTime?         @map("live_at") @db.Timestamptz(6)
 
   @@map("tenant_settings")
+}
+
+/// Progress of the first tariff and account sync, started by /internal/v1/initial-sync.
+enum InitialSyncStatus {
+  not_requested
+  waiting
+  running
+  done
+  failed
+
+  @@map("initial_sync_status")
+}
+
+/// T50. Break-glass sessions the platform ended early. Checked on every request that uses a
+/// support token. Rows past expires_at can be removed by a clean-up job.
+model RevokedSupportSession {
+  /// platform ref: break_glass_session.id. Not a foreign key.
+  sessionId String   @id @map("session_id") @db.Uuid
+  revokedAt DateTime @default(now()) @map("revoked_at") @db.Timestamptz(6)
+  /// The session's original end.
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+
+  @@map("revoked_support_session")
 }
 
 /// reseller (exactly one: Enigma) → sub_reseller → agent. These names never change.
@@ -398,11 +442,13 @@ enum AuditDecision {
 }
 
 /// T13. [RLS] Append-only (UPDATE, DELETE and TRUNCATE are blocked by a trigger) and
-/// hash-chained: each row stores the previous row's hash and its own. The audit task
-/// (P1-B05) fills in the hashes; a daily job verifies the chain.
+/// hash-chained: each row stores the previous row's hash and its own. The audit writer
+/// (src/core/audit) fills in the hashes; a daily job (P1-B05) verifies the chain.
 model AuditEvent {
   id                  String        @id @default(dbgenerated("uuidv7()")) @db.Uuid
-  orgId               String        @map("org_id") @db.Uuid
+  /// Null for system or platform actions (e.g. /internal calls); such rows are visible to
+  /// the reseller only.
+  orgId               String?       @map("org_id") @db.Uuid
   /// Null for actions by the system or by platform staff.
   actorUserId         String?       @map("actor_user_id") @db.Uuid
   /// platform ref: the platform staff member, for break-glass actions. Not a foreign key.
@@ -423,7 +469,7 @@ model AuditEvent {
   hash                String
   createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  org   Org   @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  org   Org?  @relation(fields: [orgId], references: [id], onDelete: Restrict)
   actor User? @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
 
   @@index([orgId])

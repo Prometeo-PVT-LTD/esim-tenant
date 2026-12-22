@@ -164,3 +164,32 @@ describe("FileSecretStore", () => {
     for (const text of messages) expect(text).not.toContain(secret);
   });
 });
+
+describe("service key hash at startup", () => {
+  const settingsWithHash = (hash: string) => {
+    const env = folder.writeAll();
+    env.SERVICE_KEY_HASH_FILE = folder.write("service_key_hash_custom", hash);
+    return () => loadSettings({ ...TEST_VALUES, ...env });
+  };
+
+  it("accepts 64 lowercase hex characters", () => {
+    expect(settingsWithHash("0123456789abcdef".repeat(4))).not.toThrow();
+  });
+
+  it.each([
+    ["too short", "abc123"],
+    ["upper case", "0123456789ABCDEF".repeat(4)],
+    ["not hex", "made-up-not-a-hash-".repeat(4)],
+    ["the key instead of its hash", "made-up-test-service-key-000000000000000001"],
+  ])("stops startup when the hash is %s, without showing it", (_case, hash) => {
+    const load = settingsWithHash(hash);
+    expect(load).toThrow(StartupSettingsError);
+    try {
+      load();
+    } catch (error) {
+      const message = (error as Error).message;
+      expect(message).toContain("SERVICE_KEY_HASH_FILE: must hold the SHA-256");
+      expect(message).not.toContain(hash);
+    }
+  });
+});
