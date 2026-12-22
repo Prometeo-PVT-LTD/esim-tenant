@@ -119,6 +119,7 @@ export const internalApiErrorCodeSchema = z.enum([
   "not_found", // 404
   "conflict", // 409
   "invalid_input", // 422
+  "internal_error", // 500
 ]);
 export type InternalApiErrorCode = z.infer<typeof internalApiErrorCodeSchema>;
 
@@ -127,6 +128,7 @@ export const INTERNAL_API_ERROR_HTTP_STATUS = {
   not_found: 404,
   conflict: 409,
   invalid_input: 422,
+  internal_error: 500,
 } as const satisfies Record<InternalApiErrorCode, number>;
 
 export const internalApiErrorSchema = z.object({
@@ -137,7 +139,7 @@ export const internalApiErrorSchema = z.object({
       details: invalidInputDetailsSchema,
     }),
     z.object({
-      code: z.enum(["unauthorized", "not_found", "conflict"]),
+      code: z.enum(["unauthorized", "not_found", "conflict", "internal_error"]),
       message: z.string().min(1),
       /** Optional; a JSON object. Never secrets or submitted values. */
       details: z.record(z.string(), z.unknown()).optional(),

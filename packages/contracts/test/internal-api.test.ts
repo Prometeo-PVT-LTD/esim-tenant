@@ -284,10 +284,15 @@ describe("empty request bodies", () => {
 
 describe("error body", () => {
   it("accepts each error code", () => {
-    for (const code of ["unauthorized", "not_found", "conflict"]) {
+    for (const code of ["unauthorized", "not_found", "conflict", "internal_error"]) {
       const body = { error: { code, message: "Something is wrong" } };
       expect(internalApiErrorSchema.safeParse(body).success).toBe(true);
     }
+  });
+
+  it("accepts the fixed 500 body", () => {
+    const body = { error: { code: "internal_error", message: "Internal error" } };
+    expect(internalApiErrorSchema.parse(body)).toEqual(body);
   });
 
   it("requires the issues list for invalid_input", () => {
@@ -316,6 +321,7 @@ describe("error body", () => {
       not_found: 404,
       conflict: 409,
       invalid_input: 422,
+      internal_error: 500,
     });
   });
 });

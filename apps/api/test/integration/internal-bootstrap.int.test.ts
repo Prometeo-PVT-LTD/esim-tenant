@@ -89,6 +89,7 @@ describe("POST /internal/v1/bootstrap", () => {
       });
       expect(result.status).toBe(500);
       expect(result.body).toEqual({ error: { code: "internal_error", message: "Internal error" } });
+      expect(internalApiErrorSchema.parse(result.body)).toEqual(result.body);
       expect(await tableCounts()).toEqual(NOTHING);
       expect(await newRows()).toMatchObject([
         { action: "internal.bootstrap", reason: "internal_error", request_id: "req-halfway" },

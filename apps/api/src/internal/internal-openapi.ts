@@ -35,25 +35,6 @@ const REQUEST_ID_RESPONSE_HEADER: HeadersObject = {
 
 const ERROR_SCHEMA = openApiSchema(internalApiErrorSchema, "output");
 
-/**
- * The 500 body is not in the contract's error codes yet (a contract change will add
- * internal_error), so it is described here.
- */
-const INTERNAL_ERROR_SCHEMA: SchemaObject = {
-  type: "object",
-  required: ["error"],
-  properties: {
-    error: {
-      type: "object",
-      required: ["code", "message"],
-      properties: {
-        code: { type: "string", enum: ["internal_error"] },
-        message: { type: "string", enum: ["Internal error"] },
-      },
-    },
-  },
-};
-
 type ErrorStatus = 401 | 409 | 422 | 500;
 
 const ERROR_DESCRIPTIONS: Record<ErrorStatus, string> = {
@@ -110,7 +91,7 @@ export function InternalRoute(name: InternalApiRouteName, docs: InternalRouteDoc
       ApiResponse({
         status,
         description,
-        schema: status === 500 ? INTERNAL_ERROR_SCHEMA : ERROR_SCHEMA,
+        schema: ERROR_SCHEMA,
         headers: REQUEST_ID_RESPONSE_HEADER,
       }),
     );
