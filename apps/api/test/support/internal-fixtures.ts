@@ -1,5 +1,5 @@
 import type { TenantBootstrapRequest } from "@esim-tenant/contracts";
-import { TEST_VALUES } from "../test-settings.js";
+import { TEST_VALUES } from "./settings.js";
 
 /** A valid bootstrap body for the test tenant. Made-up values only. */
 export function bootstrapBody(

@@ -3,8 +3,8 @@ import { Test } from "@nestjs/testing";
 import pg from "pg";
 import { ApiModule } from "../../src/api.module.js";
 import { loadSettings } from "../../src/core/startup.js";
-import { TempSecretFolder, TEST_SERVICE_KEY, TEST_VALUES } from "../test-settings.js";
-import { createTestDatabase, type TestDatabase } from "./test-database.js";
+import { TempSecretFolder, TEST_SERVICE_KEY, TEST_VALUES } from "./settings.js";
+import { createTestDatabase, type TestDatabase } from "./database.js";
 
 /** Collects every line the app logs, so tests can check what was (not) written. */
 class CapturingLogger implements LoggerService {

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type AuditRow, computeAuditHash } from "../../src/core/audit/audit-hash.js";
 import { type AuditEventInput, AuditWriter } from "../../src/core/audit/audit-writer.js";
 import { PrismaService } from "../../src/core/database/prisma.service.js";
-import { createTestDatabase, type TestDatabase } from "./test-database.js";
+import { createTestDatabase, type TestDatabase } from "../support/database.js";
 
 const TENANT = "019b4a3e-7c2a-7d1e-9f00-0000000000aa";
 

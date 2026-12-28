@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ApiModule } from "../src/api.module.js";
 import { openApiSchema } from "../src/internal/internal-openapi.js";
 import { setupSwagger } from "../src/swagger.js";
-import { loadTestSettings, TempSecretFolder } from "./test-settings.js";
+import { loadTestSettings, TempSecretFolder } from "./support/settings.js";
 
 interface Operation {
   security?: Record<string, unknown[]>[];

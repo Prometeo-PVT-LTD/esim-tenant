@@ -5,9 +5,9 @@ import {
 } from "@esim-tenant/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { computeAuditHash } from "../../src/core/audit/audit-hash.js";
-import { TEST_VALUES } from "../test-settings.js";
-import { bootstrapBody } from "./internal-fixtures.js";
-import { auditRows, type InternalApp, startInternalApp } from "./internal-app.js";
+import { TEST_VALUES } from "../support/settings.js";
+import { bootstrapBody } from "../support/internal-fixtures.js";
+import { auditRows, type InternalApp, startInternalApp } from "../support/internal-app.js";
 
 const OTHER_TENANT = "0190a000-0000-7000-8000-00000000ffff";
 

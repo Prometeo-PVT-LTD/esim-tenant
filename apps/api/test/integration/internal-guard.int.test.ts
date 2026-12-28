@@ -1,7 +1,7 @@
 import { type InternalApiError, internalApiErrorSchema } from "@esim-tenant/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { TEST_SERVICE_KEY, TEST_SERVICE_KEY_HASH, TEST_VALUES } from "../test-settings.js";
-import { auditRows, type InternalApp, startInternalApp } from "./internal-app.js";
+import { TEST_SERVICE_KEY, TEST_SERVICE_KEY_HASH, TEST_VALUES } from "../support/settings.js";
+import { auditRows, type InternalApp, startInternalApp } from "../support/internal-app.js";
 
 // What every /internal call goes through, tested on the real endpoints of a tenant that is
 // not bootstrapped: the key check, the request id, body checks, errors and their audit rows.

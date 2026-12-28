@@ -3,7 +3,7 @@ import { Test } from "@nestjs/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiModule } from "../src/api.module.js";
 import { setupSwagger } from "../src/swagger.js";
-import { loadTestSettings, TempSecretFolder } from "./test-settings.js";
+import { loadTestSettings, TempSecretFolder } from "./support/settings.js";
 
 let app: INestApplication | undefined;
 let folder: TempSecretFolder | undefined;

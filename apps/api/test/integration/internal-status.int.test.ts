@@ -1,8 +1,8 @@
 import { tenantStatusResponseSchema } from "@esim-tenant/contracts";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { TEST_VALUES } from "../test-settings.js";
-import { bootstrapBody } from "./internal-fixtures.js";
-import { auditRows, type InternalApp, startInternalApp } from "./internal-app.js";
+import { TEST_VALUES } from "../support/settings.js";
+import { bootstrapBody } from "../support/internal-fixtures.js";
+import { auditRows, type InternalApp, startInternalApp } from "../support/internal-app.js";
 
 let app: InternalApp;
 

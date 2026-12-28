@@ -10,8 +10,8 @@ import {
 } from "@esim-tenant/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { computeAuditHash } from "../../src/core/audit/audit-hash.js";
-import { bootstrapBody } from "./internal-fixtures.js";
-import { auditRows, type InternalApp, startInternalApp } from "./internal-app.js";
+import { bootstrapBody } from "../support/internal-fixtures.js";
+import { auditRows, type InternalApp, startInternalApp } from "../support/internal-app.js";
 
 const SESSION = "019b4a3e-7c2a-7d1e-9f00-00000000c001";
 const OTHER_SESSION = "019b4a3e-7c2a-7d1e-9f00-00000000c002";

@@ -10,7 +10,7 @@ import {
   SchemaVersionService,
 } from "../../src/core/database/schema-version.service.js";
 import type { SecretStore } from "../../src/core/secrets/secret-store.js";
-import { createEmptyTestDatabase, type TestDatabase } from "./test-database.js";
+import { createEmptyTestDatabase, type TestDatabase } from "../support/database.js";
 
 const INIT = "20261222000000_init";
 

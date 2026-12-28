@@ -5,7 +5,7 @@ import {
   parseServiceKeyHeader,
   serviceKeyMatches,
 } from "../src/internal/service-key.js";
-import { TEST_SERVICE_KEY, TEST_SERVICE_KEY_HASH } from "./test-settings.js";
+import { TEST_SERVICE_KEY, TEST_SERVICE_KEY_HASH } from "./support/settings.js";
 
 vi.mock("node:crypto", async (importOriginal) => {
   const original = await importOriginal<typeof crypto>();

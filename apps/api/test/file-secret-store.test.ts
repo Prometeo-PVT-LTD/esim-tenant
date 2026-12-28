@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FileSecretStore } from "../src/core/secrets/file-secret-store.js";
 import { SecretsError } from "../src/core/secrets/secret-store.js";
 import { loadSettings, StartupSettingsError } from "../src/core/startup.js";
-import { TempSecretFolder, TEST_SECRETS, TEST_VALUES } from "./test-settings.js";
+import { TempSecretFolder, TEST_SECRETS, TEST_VALUES } from "./support/settings.js";
 
 let folder: TempSecretFolder;
 
