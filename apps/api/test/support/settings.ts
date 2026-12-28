@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadSettings, type Settings } from "../src/core/startup.js";
+import { loadSettings, type Settings } from "../../src/core/startup.js";
 
 /** Made-up plain settings for tests. None of these are real. */
 export const TEST_VALUES = {

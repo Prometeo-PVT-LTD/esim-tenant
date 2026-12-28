@@ -1,6 +1,6 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestDatabase, type TestDatabase } from "./test-database.js";
+import { createTestDatabase, type TestDatabase } from "../support/database.js";
 
 // The "adds up to 0" check runs at COMMIT, so these tests commit for real, in their own
 // database.

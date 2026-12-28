@@ -5,7 +5,7 @@ import { TENANT_ENV_VALUES } from "@esim-tenant/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfigError, loadConfig } from "../src/core/config/config.js";
 import { loadLocalEnvFile } from "../src/core/config/local-env.js";
-import { TEST_VALUES } from "./test-settings.js";
+import { TEST_VALUES } from "./support/settings.js";
 
 function problemsFor(env: NodeJS.ProcessEnv): readonly string[] {
   try {

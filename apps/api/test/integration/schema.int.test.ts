@@ -1,6 +1,6 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestDatabase, type TestDatabase } from "./test-database.js";
+import { createTestDatabase, type TestDatabase } from "../support/database.js";
 
 /** The 49 tenant tables of the ER model (Part 2). */
 const TENANT_TABLES = [

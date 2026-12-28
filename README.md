@@ -251,15 +251,16 @@ Then, from the repo root:
 |---|---|
 | `pnpm db:migrate` | Applies any new migrations to the local database |
 | `pnpm db:reset` | Wipes the local database and rebuilds it from all migrations (asks you to confirm) |
-| `pnpm test:integration` | Builds throwaway databases from all migrations and tests them |
+| `pnpm test:integration` | Runs the database tests, each file on its own throwaway database |
 | `pnpm migrate:check` | Applies all migrations, then fails if they and `schema.prisma` differ |
 
 - `db:reset` only runs against `127.0.0.1` or `localhost` on port 5434, so it can never wipe a
   database on a server. It refuses to run when a plain `DATABASE_URL` is set, and it never
   prints the URL. Run it yourself, in your own terminal.
 - `test:integration` needs a database user that may create databases (the compose user can).
-  Each test file creates its own database with a random `esim_tenant_test_…` name and drops
-  it at the end, so your local data is never touched.
+  Each test file works on its own `esim_tenant_test_…` copy of a migrated template and drops
+  it at the end, so your local data is never touched. How to write one, and the factories
+  that build test data: [`apps/api/test/README.md`](apps/api/test/README.md).
 
 ### The migrate command
 

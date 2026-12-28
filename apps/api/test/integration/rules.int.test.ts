@@ -1,6 +1,6 @@
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createTestDatabase, type TestDatabase } from "./test-database.js";
+import { createTestDatabase, type TestDatabase } from "../support/database.js";
 
 // Fixed ids for the fixtures, so the statements below can refer to them.
 const RESELLER = "00000000-0000-7000-8000-000000000001";
